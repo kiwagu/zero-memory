@@ -39,6 +39,7 @@ symbols only obliquely, as this paragraph does.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from . import mirror as mirror_mod
@@ -190,6 +191,24 @@ def _hook_payload(
         "source": source,
         "tool_name": tool_name,
     }
+
+
+def _frontmatter_value(text: str, key: str) -> str:
+    """A flat ``key: value`` scalar from a SKILL.md frontmatter block, or "".
+
+    The shipped skill keeps its frontmatter to single-line scalars, so a line
+    scan reads it without a YAML dependency. A block scalar (``>`` or ``|``) is
+    not one, and reads as "" rather than as its indicator.
+    """
+    match = re.match(r"---\n(.*?)\n---\n", text, re.DOTALL)
+    if not match:
+        return ""
+    for line in match.group(1).splitlines():
+        name, sep, value = line.partition(":")
+        if sep and name.strip() == key:
+            value = value.strip()
+            return "" if value[:1] in (">", "|") else value.strip("\"'")
+    return ""
 
 
 def register(ctx) -> None:  # noqa: ANN001 - host-provided PluginContext
@@ -471,10 +490,14 @@ def register(ctx) -> None:  # noqa: ANN001 - host-provided PluginContext
     )
 
     # The memory-first working rule, as a skill — the Hermes equivalent of the
-    # plugin skill the Claude and Codex adapters ship.
-    skill_path = _PLUGIN_DIR / "skills" / "zero-memory"
-    if skill_path.is_dir():
+    # plugin skill the Claude and Codex adapters ship. Hermes reads the
+    # registered path as the skill file itself, and lists the skill only by the
+    # description registered with it, never by the file's own frontmatter.
+    skill_md = _PLUGIN_DIR / "skills" / "zero-memory" / "SKILL.md"
+    if skill_md.is_file():
         try:
-            ctx.register_skill("zero-memory", str(skill_path))
-        except Exception as exc:  # a host without register_skill must still load
+            text = skill_md.read_text(encoding="utf-8-sig", errors="replace")  # as Hermes reads it
+            description = _frontmatter_value(text, "description")
+            ctx.register_skill("zero-memory", skill_md, description=description)
+        except Exception as exc:  # no register_skill on the host, or an unreadable file: still load
             logger.debug("zero-memory: skill registration skipped: %s", exc)
