@@ -496,7 +496,8 @@ def register(ctx) -> None:  # noqa: ANN001 - host-provided PluginContext
     skill_md = _PLUGIN_DIR / "skills" / "zero-memory" / "SKILL.md"
     if skill_md.is_file():
         try:
-            description = _frontmatter_value(skill_md.read_text(encoding="utf-8-sig"), "description")
+            text = skill_md.read_text(encoding="utf-8-sig", errors="replace")  # as Hermes reads it
+            description = _frontmatter_value(text, "description")
             ctx.register_skill("zero-memory", skill_md, description=description)
         except Exception as exc:  # no register_skill on the host, or an unreadable file: still load
             logger.debug("zero-memory: skill registration skipped: %s", exc)
