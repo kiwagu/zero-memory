@@ -60,8 +60,11 @@ interface Pack {
 
 interface ToolCallMetadata {
   tool: string;
+  query?: string;
   rule_id?: string;
   found?: boolean;
+  rules_delivered?: Array<{ id: string; level: string }>;
+  mcp_session_id?: string;
   rule_gate?: {
     rules: Array<{ id: string; p: number | null; level: string }>;
   };
@@ -487,6 +490,51 @@ test.describe('Rule gate over MCP @smoke', () => {
             ).length
         )
         .toBeGreaterThan(0);
+
+      // Every build_context row records what it delivered — ids and levels,
+      // no text. The agent call received the rule by headline; the hook call
+      // that was never judged received it whole.
+      const deliveries = async (): Promise<ToolCallMetadata[]> =>
+        toolCallRows(subject, 'build_context', since);
+      // The judged calls counted above plus the two unjudged hook calls.
+      await expect
+        .poll(async () => (await deliveries()).length)
+        .toBe(judgments + 2);
+      const rows = await deliveries();
+      for (const row of rows) {
+        expect(Array.isArray(row.rules_delivered)).toBe(true);
+        for (const entry of row.rules_delivered ?? []) {
+          expect(Object.keys(entry).sort()).toEqual(['id', 'level']);
+        }
+        expect(JSON.stringify(row.rules_delivered)).not.toContain(TAG);
+      }
+      const headlinedBy = (matching: ToolCallMetadata[]) =>
+        matching.map((row) =>
+          row.rules_delivered?.find((entry) => entry.id === headlineId)
+        );
+      expect(
+        headlinedBy(
+          rows.filter((row) => row.query === 'squash the branch and release it')
+        )
+      ).toStrictEqual([{ id: headlineId, level: 'headline' }]);
+      const unjudged = rows.filter((row) => row.rule_gate === undefined);
+      expect(unjudged).toHaveLength(2);
+      expect(headlinedBy(unjudged)).toStrictEqual([
+        { id: headlineId, level: 'full' },
+        { id: headlineId, level: 'full' },
+      ]);
+
+      // One transport session: the found read of the headlined rule and every
+      // build_context row share one non-empty session id.
+      const reads = (
+        await toolCallRows(subject, 'resource:rule', since)
+      ).filter((row) => row.rule_id === headlineId && row.found === true);
+      expect(reads.length).toBeGreaterThan(0);
+      const sessionIds = new Set(
+        [...rows, ...reads].map((row) => row.mcp_session_id)
+      );
+      expect(sessionIds.size).toBe(1);
+      expect([...sessionIds][0]).toBeTruthy();
     } finally {
       await restoreAll([
         ['turn the gate off', () => setGate(subject, false)],

@@ -80,6 +80,15 @@ const commandBus = {
 } as unknown as ICommandBus;
 
 const RULE_ID = ruleCandidateIdSchema.parse('rlc_0123456789abcdef.0123456789');
+const FIRST_RULE_ID = ruleCandidateIdSchema.parse(
+  'rlc_1111111111111111.1111111111'
+);
+const SECOND_RULE_ID = ruleCandidateIdSchema.parse(
+  'rlc_2222222222222222.2222222222'
+);
+const THIRD_RULE_ID = ruleCandidateIdSchema.parse(
+  'rlc_3333333333333333.3333333333'
+);
 
 const promotedRule: ContextRule = {
   id: RULE_ID,
@@ -162,6 +171,8 @@ describe('metering seam — MCP client → usage events', () => {
       // The search string travels with the event (owner-approved exception
       // to the content-free posture — it is the caller's own input).
       query: 'billing',
+      // The fixture carries no standing rules, and the key is written anyway.
+      rules_delivered: [],
     });
     expect(briefings).toHaveLength(1);
     expect(briefings[0]?.metadata).toMatchObject({ returned: 4, empty: false });
@@ -225,6 +236,105 @@ describe('metering seam — MCP client → usage events', () => {
     expect(toolCalls[0]?.metadata).toMatchObject({
       tool: 'build_context',
       rule_gate: ruleGate,
+    });
+  });
+
+  it("a shadow build_context records every rule whole while its block keeps the judge's levels", async () => {
+    const ruleIds = [FIRST_RULE_ID, SECOND_RULE_ID, THIRD_RULE_ID];
+    // Shadow mode judges but delivers whole: the rules carry no level, while
+    // the block records where the judge would have put one of them.
+    const shadowBlock: RuleGateBlock = {
+      mode: 'shadow',
+      provider: 'typesafe',
+      model: 'jev',
+      latency_ms: 90,
+      judge_unavailable: false,
+      bands: { hi: 0.7, lo: 0.3 },
+      chars_baseline: 120,
+      chars_delivered: 120,
+      levels: { full: 2, gate: 0, headline: 1 },
+      rules: [
+        { id: FIRST_RULE_ID, p: 0.9, level: 'full', chars: 40, pinned: true },
+        { id: SECOND_RULE_ID, p: 0.8, level: 'full', chars: 40, pinned: false },
+        {
+          id: THIRD_RULE_ID,
+          p: 0.1,
+          level: 'headline',
+          chars: 40,
+          pinned: false,
+        },
+      ],
+    };
+    vi.mocked(queryBus.execute).mockResolvedValueOnce({
+      ...buildContextOutput,
+      rules: [
+        { id: FIRST_RULE_ID, text: 'First rule, whole.', pinned: true },
+        { id: SECOND_RULE_ID, text: 'Second rule, whole.', pinned: false },
+        { id: THIRD_RULE_ID, text: 'Third rule, whole.', pinned: false },
+      ],
+      rule_gate: shadowBlock,
+    });
+    const { recorder, events } = recorderSpy();
+    const { client, close } = await connectClient(recorder);
+
+    await client.callTool({
+      name: 'build_context',
+      arguments: { topic: 'deploy' },
+    });
+    await flush();
+    await close();
+
+    const toolCalls = events().filter((e) => e.eventType === 'mcp_tool_call');
+    expect(toolCalls).toHaveLength(1);
+    expect(toolCalls[0]?.metadata).toMatchObject({
+      rules_delivered: ruleIds.map((id) => ({ id, level: 'full' })),
+      rule_gate: shadowBlock,
+    });
+  });
+
+  it('a build_context cut to fit records its rules by headline, pinned ones too', async () => {
+    const ruleIds = [FIRST_RULE_ID, SECOND_RULE_ID, THIRD_RULE_ID];
+    const wholeText = (name: string): string =>
+      `${name}: ${'detail '.repeat(1500)}`;
+    // No memories: the fixture's short ids would fail the tool's output
+    // schema, and this case reads the result, not just its metering.
+    vi.mocked(queryBus.execute).mockResolvedValueOnce({
+      memories: [],
+      entities: [],
+      edges: [],
+      linked_memories: [],
+      recent: [],
+      rules: [
+        { id: FIRST_RULE_ID, text: wholeText('PINNED RULE'), pinned: true },
+        { id: SECOND_RULE_ID, text: wholeText('FIRST RULE'), pinned: false },
+        { id: THIRD_RULE_ID, text: wholeText('SECOND RULE'), pinned: false },
+      ],
+    });
+    const { recorder, events } = recorderSpy();
+    const { client, close } = await connectClient(recorder);
+
+    // 8000 is the smallest budget a client can report: three whole rules of
+    // about 10,000 characters each cannot fit, so the footer cuts all three.
+    const result = await client.callTool({
+      name: 'build_context',
+      arguments: { topic: 'deploy', max_chars: 8000 },
+    });
+    await flush();
+    await close();
+
+    const texts = (
+      result.content as Array<{ type: string; text?: string }>
+    ).flatMap((block) =>
+      block.type === 'text' && block.text ? [block.text] : []
+    );
+    const footerBlock = texts.find((text) => text.includes('STANDING RULES'));
+    // One `[headline] <id>` per rule line (the cut note names the marker too).
+    expect(footerBlock?.match(/\[headline\] rlc_/g)).toHaveLength(3);
+
+    const toolCalls = events().filter((e) => e.eventType === 'mcp_tool_call');
+    expect(toolCalls).toHaveLength(1);
+    expect(toolCalls[0]?.metadata).toMatchObject({
+      rules_delivered: ruleIds.map((id) => ({ id, level: 'headline' })),
     });
   });
 

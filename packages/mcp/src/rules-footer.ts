@@ -1,4 +1,8 @@
-import { ruleHeadline, type ContextRule } from '@workspace/contracts';
+import {
+  type ContextRule,
+  type RuleDelivered,
+  ruleHeadline,
+} from '@workspace/contracts';
 
 /**
  * The STANDING RULES block of a build_context tool result — the channel that
@@ -63,3 +67,17 @@ export const rulesByHeadline = (
       level: 'headline',
     };
   });
+
+/**
+ * The rules a build_context result handed the agent, for its metering row:
+ * each rule with an id at the level it arrived at. A rule with no level was
+ * delivered whole (shadow mode, a judge that did not answer, an ungated call).
+ * A rule with no id cannot be fetched back, so it is not recorded. Pass the
+ * rules as finally shown, after any cut to fit. Ids and levels only.
+ */
+export const rulesDeliveredOf = (
+  rules: readonly ContextRule[]
+): RuleDelivered[] =>
+  rules.flatMap((rule) =>
+    rule.id ? [{ id: rule.id, level: rule.level ?? 'full' }] : []
+  );

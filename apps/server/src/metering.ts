@@ -80,15 +80,22 @@ export const recordToolResult = (
         query: truncatedQuery(metering.query),
       }),
       ...(metering.ruleGate && { rule_gate: metering.ruleGate }),
+      // Written even when empty: a build_context row always says what it
+      // delivered, so "no rule had an id" is not confused with "not recorded".
+      ...(metering.rulesDelivered !== undefined && {
+        rules_delivered: metering.rulesDelivered,
+      }),
     },
   });
   recordBriefing(recorder, metering);
 };
 
 /**
- * A read of one standing rule by id: the agent went for the full text of a
- * rule that arrived by headline or gate. Recorded as its own mcp_tool_call row
- * so an analysis can join it to the call that headlined the rule.
+ * A read of one standing rule by id, whether or not the id was found. The
+ * agent may be going for the full text of a rule that arrived by headline or
+ * gate, or reading a rule it was never sent. Recorded as its own mcp_tool_call
+ * row, carrying the session id, so an analysis can join it to the
+ * `build_context` rows of the same session that delivered the rule.
  */
 export const recordResourceRead = (
   recorder: IUsageRecorder,
