@@ -292,9 +292,11 @@ model, the judge's latency, the bands, how many characters the rules would
 have cost whole against what was delivered, and per rule its id, probability
 and level. The `/rules` page shows, per promoted rule, over the last 30 days:
 how often the judge saw it, how often it went out whole, by gate or by
-headline, the mean probability it was given, and how often its full text was
-read back by id. A rule that is often fetched after a headline needs a better
-**applies when** line. The daily series that `export_metrics` returns carry
+headline, and the mean probability it was given; how the rule actually reached
+the agent after the reply was fitted to its size (whole, by gate, by
+headline); how often its full text was read back by id; and how many of those
+reads came after a headline. A rule that is often read after a headline needs
+a better **applies when** line. The daily series that `export_metrics` returns carry
 the gate's totals; see [Value metering](/docs/platform/value-metering#rule-gate-metering).
 
 ### Guard hooks and refusals

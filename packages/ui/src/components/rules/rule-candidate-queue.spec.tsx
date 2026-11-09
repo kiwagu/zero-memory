@@ -43,7 +43,7 @@ const labels: RuleCandidateQueueLabels = {
   enforcedBy: { label: 'Enforced by guard', placeholder: 'guard name' },
   stats: {
     title: 'Delivery over the last 30 days',
-    line: '{calls} calls · full {full} · gate {gate} · headline {headline} · mean p {meanP} · fetched after headline {fetches}',
+    line: '{calls} calls · full {full} · gate {gate} · headline {headline} · mean p {meanP} · received whole {deliveredFull} · by gate {deliveredGate} · by headline {deliveredHeadline} · reads {fetches} · read after headline {fetchesAfterHeadline}',
   },
 };
 
@@ -88,14 +88,19 @@ describe('RuleCandidateQueue delivery fields', () => {
           gate: 4,
           headline: 3,
           meanP: 0.5126,
+          deliveredFull: 6,
+          deliveredGate: 4,
+          deliveredHeadline: 5,
           fetches: 2,
+          fetchesAfterHeadline: 1,
         },
       })
     );
     expect(html).toContain('data-testid="rule-stats"');
     expect(html).toContain(
-      '12 calls · full 5 · gate 4 · headline 3 · mean p 0.51 · fetched after headline 2'
+      '12 calls · full 5 · gate 4 · headline 3 · mean p 0.51 · received whole 6 · by gate 4 · by headline 5 · reads 2 · read after headline 1'
     );
+    expect(html).not.toContain('fetched after headline');
   });
 
   it('shows a dash for a mean that was never measured, and nothing without stats', () => {
@@ -107,7 +112,11 @@ describe('RuleCandidateQueue delivery fields', () => {
           gate: 0,
           headline: 1,
           meanP: null,
+          deliveredFull: 0,
+          deliveredGate: 0,
+          deliveredHeadline: 1,
           fetches: 0,
+          fetchesAfterHeadline: 0,
         },
       })
     );

@@ -214,7 +214,7 @@
   "rules.enforcedBy.label": "Aplicada por el guard",
   "rules.enforcedBy.placeholder": "nombre del guard, p. ej. one_line_commit",
   "rules.stats.title": "Entrega en los últimos 30 días",
-  "rules.stats.line": "{calls} llamadas · completa {full} · puerta {gate} · titular {headline} · p media {meanP} · leída tras el titular {fetches}",
+  "rules.stats.line": "{calls} llamadas · completa {full} · puerta {gate} · titular {headline} · p media {meanP} · recibida completa {deliveredFull} · por puerta {deliveredGate} · por titular {deliveredHeadline} · lecturas {fetches} · leída tras el titular {fetchesAfterHeadline}",
   "rules.stats.refusals": "Rechazos de guards: {list}",
   "reflections.title": "Reflexiones",
   "reflections.description": "Grupos de episodios relacionados destilados en un solo hecho vivo. Aprobar escribe la memoria consolidada; los episodios fuente permanecen y solo se atenúan en el ranking.",

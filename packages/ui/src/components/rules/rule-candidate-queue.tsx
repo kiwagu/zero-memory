@@ -160,7 +160,11 @@ const statsLine = (
     .replace('{gate}', String(stats.gate))
     .replace('{headline}', String(stats.headline))
     .replace('{meanP}', stats.meanP === null ? '—' : stats.meanP.toFixed(2))
-    .replace('{fetches}', String(stats.fetches));
+    .replace('{deliveredFull}', String(stats.deliveredFull))
+    .replace('{deliveredGate}', String(stats.deliveredGate))
+    .replace('{deliveredHeadline}', String(stats.deliveredHeadline))
+    .replace('{fetches}', String(stats.fetches))
+    .replace('{fetchesAfterHeadline}', String(stats.fetchesAfterHeadline));
 
 /**
  * Saves an inline field when it loses focus, or on Enter, and only when its
@@ -352,9 +356,12 @@ export interface RuleCandidateItem {
   /** The client-side guard that enforces the rule, by the name it prints. */
   enforcedBy?: string | null;
   /**
-   * How the delivery judge delivered a PROMOTED rule lately: calls that
-   * listed it, per level, the mean probability, and full-text reads after a
-   * headline. Null or absent when nothing was measured.
+   * How a PROMOTED rule was judged and delivered lately. The judge's side:
+   * calls that listed it, per level, and the mean probability. The agent's
+   * side: how often the rule actually reached it whole, by gate and by
+   * headline (after output fitting), every full-text read by id, and how
+   * many of those reads followed a headline. Null or absent when nothing was
+   * measured.
    */
   stats?: {
     calls: number;
@@ -362,7 +369,11 @@ export interface RuleCandidateItem {
     gate: number;
     headline: number;
     meanP: number | null;
+    deliveredFull: number;
+    deliveredGate: number;
+    deliveredHeadline: number;
     fetches: number;
+    fetchesAfterHeadline: number;
   } | null;
 }
 
@@ -408,7 +419,8 @@ export interface RuleCandidateQueueLabels {
   enforcedBy: { label: string; placeholder: string };
   /**
    * The delivery stats of a promoted rule. `line` carries {calls}, {full},
-   * {gate}, {headline}, {meanP} and {fetches}.
+   * {gate}, {headline}, {meanP}, {deliveredFull}, {deliveredGate},
+   * {deliveredHeadline}, {fetches} and {fetchesAfterHeadline}.
    */
   stats: { title: string; line: string };
 }
