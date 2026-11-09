@@ -480,6 +480,41 @@ const rolledInRollback = (
 };
 
 /**
+ * The statements that read the user's series AS that user inside a psql
+ * transaction: a session row (a real token names one), the claims, the role,
+ * and the read, tagged `<tag>:<ownerId>` to be found by in psql's output.
+ */
+const seriesAsSql = (
+  user: { authUserId: string; ownerId: string },
+  tag: string,
+  days: number
+): string => {
+  const sessionId = randomUUID();
+  const claims = JSON.stringify({
+    sub: user.authUserId,
+    role: 'authenticated',
+    session_id: sessionId,
+  });
+  return (
+    'insert into auth.sessions (id, user_id, created_at, updated_at) ' +
+    `values ('${sessionId}', '${user.authUserId}', now(), now()); ` +
+    `select set_config('request.jwt.claims', '${claims}', true); ` +
+    'set local role authenticated; ' +
+    `select '${tag}:${user.ownerId} ' || public.dashboard_metrics_series(${days})::text; ` +
+    'reset role; '
+  );
+};
+
+/** The row of psql's output that carries `tag`, parsed as JSON. */
+const taggedLine = <T>(lines: string[], tag: string): T => {
+  const line = lines.find((entry) => entry.startsWith(`${tag} `));
+  if (!line) {
+    throw new Error(`rolled-path read returned no ${tag} row`);
+  }
+  return JSON.parse(line.slice(tag.length + 1)) as T;
+};
+
+/**
  * The rolled path for several users at once, in one rolled-back transaction
  * like {@link rolledInRollback}: the rollup, each user's series read as that
  * user, a SECOND rollup and the series again (`repeated` must equal `first`:
@@ -496,43 +531,18 @@ const rolledForUsers = (
   repeated: Record<string, Array<Record<string, unknown>>>;
   operator: Array<Record<string, unknown>>;
 } => {
-  const seriesAs = (
-    user: { authUserId: string; ownerId: string },
-    tag: string
-  ): string => {
-    const sessionId = randomUUID();
-    const claims = JSON.stringify({
-      sub: user.authUserId,
-      role: 'authenticated',
-      session_id: sessionId,
-    });
-    return (
-      'insert into auth.sessions (id, user_id, created_at, updated_at) ' +
-      `values ('${sessionId}', '${user.authUserId}', now(), now()); ` +
-      `select set_config('request.jwt.claims', '${claims}', true); ` +
-      'set local role authenticated; ' +
-      `select '${tag}:${user.ownerId} ' || public.dashboard_metrics_series(${days})::text; ` +
-      'reset role; '
-    );
-  };
   const kept = users.map((user) => `'${user.ownerId}'`).join(', ');
   const lines = psql(
     'begin; ' +
       `select 'rollup ' || public.usage_daily_rollup(${days}); ` +
-      users.map((user) => seriesAs(user, 'first')).join('') +
+      users.map((user) => seriesAsSql(user, 'first', days)).join('') +
       `select 'rollup ' || public.usage_daily_rollup(${days}); ` +
-      users.map((user) => seriesAs(user, 'repeated')).join('') +
+      users.map((user) => seriesAsSql(user, 'repeated', days)).join('') +
       `delete from public.usage_daily where user_id not in (${kept}); ` +
       `select 'operator ' || public.instance_metrics_series(${days})::text; ` +
       'rollback;'
   ).split('\n');
-  const tagged = <T>(tag: string): T => {
-    const line = lines.find((entry) => entry.startsWith(`${tag} `));
-    if (!line) {
-      throw new Error(`rolled-path read returned no ${tag} row`);
-    }
-    return JSON.parse(line.slice(tag.length + 1)) as T;
-  };
+  const tagged = <T>(tag: string): T => taggedLine<T>(lines, tag);
   const perUser = (
     tag: string
   ): Record<string, Array<Record<string, unknown>>> =>
@@ -995,6 +1005,83 @@ test.describe('rule gate series', () => {
     } finally {
       await mcp?.close();
       await cleanupUsers([ownerX, ownerW]);
+    }
+  });
+
+  test('keeps a stored day null until the rollup rewrites it, when coverage starts that day', async () => {
+    const user = await provisionE2EUser('rule-fetch-snapshot@zm.e2e');
+    const ownerId = await entityIdOf(user.id);
+    const S = 'e2e-snapshot-session';
+    // Today (UTC): the read a second after midnight, the first recorded
+    // delivery a second later. The rollup runs between the two, so its stored
+    // row holds the read with the attribution not yet measured.
+    const startOfToday = new Date();
+    startOfToday.setUTCHours(0, 0, 0, 0);
+    const at = (seconds: number): string =>
+      new Date(startOfToday.getTime() + seconds * 1_000).toISOString();
+    const row = (
+      occurredAt: string,
+      metadata: Record<string, unknown>
+    ): string =>
+      'insert into public.usage_events (user_id, event_type, occurred_at, metadata) ' +
+      `values ('${ownerId}', 'mcp_tool_call', '${occurredAt}', ` +
+      `'${JSON.stringify(metadata)}'::jsonb); `;
+
+    try {
+      const lines = psql(
+        'begin; ' +
+          row(at(1), {
+            tool: 'resource:rule',
+            rule_id: RULE_R1,
+            found: true,
+            mcp_session_id: S,
+          }) +
+          `select 'rollup ' || public.usage_daily_rollup(1); ` +
+          row(at(2), {
+            tool: 'build_context',
+            returned: 0,
+            returned_ids: [],
+            mcp_session_id: S,
+            rules_delivered: [{ id: RULE_R1, level: 'headline' }],
+          }) +
+          seriesAsSql({ authUserId: user.id, ownerId }, 'stored', 1) +
+          `select 'rollup ' || public.usage_daily_rollup(1); ` +
+          seriesAsSql({ authUserId: user.id, ownerId }, 'rewritten', 1) +
+          'rollback;'
+      ).split('\n');
+      const stored = taggedLine<Array<Record<string, unknown>>>(
+        lines,
+        `stored:${ownerId}`
+      );
+      const rewritten = taggedLine<Array<Record<string, unknown>>>(
+        lines,
+        `rewritten:${ownerId}`
+      );
+
+      // The stored day is a snapshot: its read counts, and the seven keys it
+      // stored as "not measured" stay null even though the user is covered
+      // from today on. Zero would claim a measurement nobody took, and the
+      // four buckets would no longer add up to the day's reads.
+      expect(stored).toHaveLength(1);
+      expect(stored[0]!.date).toBe(at(0).slice(0, 10));
+      expect(pickAttribution(stored[0]!)).toEqual(attribution(null, 1));
+
+      // The next rollup rewrites the day with the measure taken: the read
+      // came before the delivery, so it is unattributed, and the delivered
+      // entry is counted at its level.
+      expect(rewritten).toHaveLength(1);
+      expect(pickAttribution(rewritten[0]!)).toEqual(
+        attribution([0, 0, 1, 0, 0, 0, 1], 1)
+      );
+      const point = pickAttribution(rewritten[0]!);
+      expect(
+        point.rule_fetches_after_full! +
+          point.rule_fetches_after_gate! +
+          point.rule_fetches_after_headline! +
+          point.rule_fetches_unattributed!
+      ).toBe(point.rule_fetches);
+    } finally {
+      await cleanupUsers([ownerId]);
     }
   });
 });

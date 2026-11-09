@@ -672,7 +672,6 @@ declare
   -- fetch attribution: the caller's coverage start. A day with nothing
   -- stored and nothing live is 0 from it on, and null before it.
   v_since date := private.rule_delivery_since(v_usr);
-  v_result jsonb;
 begin
   if v_usr is null then
     return '[]'::jsonb;
@@ -739,14 +738,18 @@ begin
           'judge_unavailable', coalesce(r.judge_unavailable, l.judge_unavailable, 0),
           'judge_input_tokens', coalesce(r.judge_input_tokens, l.judge_input_tokens, 0),
           -- fetch attribution: never a bare 0, so a day before coverage
-          -- stays null.
-          'rules_delivered_full', coalesce(r.rules_delivered_full, l.rules_delivered_full, case when v_since <= d.day then 0 end),
-          'rules_delivered_gate', coalesce(r.rules_delivered_gate, l.rules_delivered_gate, case when v_since <= d.day then 0 end),
-          'rules_delivered_headline', coalesce(r.rules_delivered_headline, l.rules_delivered_headline, case when v_since <= d.day then 0 end),
-          'rule_fetches_after_full', coalesce(r.rule_fetches_after_full, l.rule_fetches_after_full, case when v_since <= d.day then 0 end),
-          'rule_fetches_after_gate', coalesce(r.rule_fetches_after_gate, l.rule_fetches_after_gate, case when v_since <= d.day then 0 end),
-          'rule_fetches_after_headline', coalesce(r.rule_fetches_after_headline, l.rule_fetches_after_headline, case when v_since <= d.day then 0 end),
-          'rule_fetches_unattributed', coalesce(r.rule_fetches_unattributed, l.rule_fetches_unattributed, case when v_since <= d.day then 0 end)
+          -- stays null. The 0 is for a day with no row at all; a stored row
+          -- is a snapshot and keeps its nulls (the measure was not taken when
+          -- the rollup wrote it) until the next rollup rewrites the day, as
+          -- the operator series reads it. A 0 there would make the four
+          -- buckets fall short of the day's reads.
+          'rules_delivered_full', coalesce(r.rules_delivered_full, l.rules_delivered_full, case when r.day is null and v_since <= d.day then 0 end),
+          'rules_delivered_gate', coalesce(r.rules_delivered_gate, l.rules_delivered_gate, case when r.day is null and v_since <= d.day then 0 end),
+          'rules_delivered_headline', coalesce(r.rules_delivered_headline, l.rules_delivered_headline, case when r.day is null and v_since <= d.day then 0 end),
+          'rule_fetches_after_full', coalesce(r.rule_fetches_after_full, l.rule_fetches_after_full, case when r.day is null and v_since <= d.day then 0 end),
+          'rule_fetches_after_gate', coalesce(r.rule_fetches_after_gate, l.rule_fetches_after_gate, case when r.day is null and v_since <= d.day then 0 end),
+          'rule_fetches_after_headline', coalesce(r.rule_fetches_after_headline, l.rule_fetches_after_headline, case when r.day is null and v_since <= d.day then 0 end),
+          'rule_fetches_unattributed', coalesce(r.rule_fetches_unattributed, l.rule_fetches_unattributed, case when r.day is null and v_since <= d.day then 0 end)
         )
         order by d.day
       ),

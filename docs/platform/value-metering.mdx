@@ -229,7 +229,10 @@ From the day of a user's first `build_context` row that carries
 `rules_delivered`, the four buckets add up to `rule_fetches`, and a quiet day
 holds zeros. Every day before it holds `null` in all seven keys: rows written
 before the delivery record existed carry no delivered levels, so the measure
-is not taken rather than zero. The operator series (`instance_metrics_series`) sums the
+is not taken rather than zero. A day the rollup stored before the user's
+first recorded delivery that same day reads `null` on the dashboard and in
+the export until the next rollup rewrites it: the stored day is a snapshot,
+and the rollup includes the partial current day. The operator series (`instance_metrics_series`) sums the
 keys across users, and a day is `null` when any counted read that day belongs
 to a user-day that is not yet covered, or when no user-day is covered: a sum
 over mixed coverage would look measured while covering part of the
