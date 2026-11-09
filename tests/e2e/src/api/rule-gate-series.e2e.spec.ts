@@ -858,6 +858,89 @@ test.describe('rule gate series', () => {
     }
   });
 
+  test('pins the window edge, the same-instant call and the tie between two', async () => {
+    const userT = await provisionE2EUser('rule-fetch-attribution-c@zm.e2e');
+    const ownerT = await entityIdOf(userT.id);
+    const S5 = 'e2e-attribution-session-5';
+    const S6 = 'e2e-attribution-session-6';
+    const S7 = 'e2e-attribution-session-7';
+    const S8 = 'e2e-attribution-session-8';
+    // The two same-instant candidates get explicit ids: the table's default
+    // id leads with a random part, so insert order says nothing about id
+    // order. They differ in one digit only, so every collation agrees.
+    const TIE_LOW = 'usg_e2etye0000000001.01e2eg8te0';
+    const TIE_HIGH = 'usg_e2etye0000000002.01e2eg8te0';
+
+    try {
+      ensureMonthPartition(
+        '2026_04',
+        '2026-04-01T00:00:00Z',
+        '2026-05-01T00:00:00Z'
+      );
+
+      await insertUsage(
+        [
+          // Exactly 24 hours before its read: the window's edge is inside it.
+          deliveryRow(ownerT, '2026-04-02T06:00:00Z', S5, [[RULE_A, 'gate']]),
+          readRow(ownerT, '2026-04-03T06:00:00Z', S5, RULE_A), // after_gate: 24 h
+          // A call at the read's own instant is not earlier, so it is not a
+          // candidate: the read falls to the session's older call...
+          deliveryRow(ownerT, '2026-04-03T07:00:00Z', S6, [
+            [RULE_B, 'headline'],
+          ]),
+          deliveryRow(ownerT, '2026-04-03T08:00:00Z', S6, [[RULE_B, 'full']]),
+          readRow(ownerT, '2026-04-03T08:00:00Z', S6, RULE_B), // after_headline
+          // ...or to no delivery when the session has none.
+          deliveryRow(ownerT, '2026-04-03T09:00:00Z', S7, [[RULE_C, 'full']]),
+          readRow(ownerT, '2026-04-03T09:00:00Z', S7, RULE_C), // unattributed
+          // Two calls of one session at the same instant, the rule at two
+          // levels: the greater id wins. The winner is inserted first, so
+          // neither insert order nor physical order is what decides.
+          {
+            ...deliveryRow(ownerT, '2026-04-03T10:00:00Z', S8, [
+              [RULE_D, 'gate'],
+            ]),
+            id: TIE_HIGH,
+          },
+          {
+            ...deliveryRow(ownerT, '2026-04-03T10:00:00Z', S8, [
+              [RULE_D, 'headline'],
+            ]),
+            id: TIE_LOW,
+          },
+          readRow(ownerT, '2026-04-03T10:05:00Z', S8, RULE_D), // after_gate
+        ],
+        'attribution edges seed'
+      );
+
+      // Each read's bucket, in the order of the reads. The 24 h candidate
+      // lies before p_from and is still found.
+      const buckets = psql(
+        "select string_agg(a.bucket, ' ' order by a.occurred_at) " +
+          `from private.rule_fetch_attribution('${ownerT}', '2026-04-03T00:00:00Z', '2026-04-04T00:00:00Z') a`
+      );
+      expect(buckets).toBe('after_gate after_headline unattributed after_gate');
+
+      // Per day: every delivered entry counted at its level, and the four
+      // buckets adding up to the day's reads.
+      const rows = JSON.parse(
+        psql(
+          "select coalesce(json_agg(r order by r.day), '[]'::json)::text " +
+            `from private.usage_daily_rows('${ownerT}', '2026-04-02T00:00:00Z', '2026-04-04T00:00:00Z') r`
+        )
+      ) as Array<Record<string, unknown>>;
+      expect(rows.map((row) => row.day)).toEqual(['2026-04-02', '2026-04-03']);
+      expect(pickAttribution(rows[0]!)).toEqual(
+        attribution([0, 1, 0, 0, 0, 0, 0], 0)
+      );
+      expect(pickAttribution(rows[1]!)).toEqual(
+        attribution([2, 1, 2, 0, 2, 1, 1], 4)
+      );
+    } finally {
+      await cleanupUsers([ownerT]);
+    }
+  });
+
   test('every reader agrees: null before coverage, zero on a quiet covered day, the operator only when covered', async () => {
     const userX = await provisionE2EUser('rule-fetch-readers-a@zm.e2e');
     const userW = await provisionE2EUser('rule-fetch-readers-b@zm.e2e');
