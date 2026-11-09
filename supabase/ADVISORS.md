@@ -18,8 +18,8 @@ accepted, so the close-out can tell a NEW finding from an already-triaged one.
    - **`cache_key` NOT listed** → NEW. Fix it, or — if genuinely intended —
      add it here with a justification in the same change. Never let the set
      grow silently.
-3. Counts are the quick signal: **security 15 (15 WARN, all `0029`)** as of
-   2026-09-02. A higher count than the baseline = something new to look at.
+3. Counts are the quick signal: **security 16 (16 WARN, all `0029`)**, one
+   per row below. A higher count than the baseline = something new to look at.
    Performance is all `0005 unused_index` INFO and is **environmental**: the
    exact set fluctuates because a stack restart zeroes `pg_stat_user_indexes`,
    so every index reads as "unused" until traffic touches it. Do not treat the
@@ -28,9 +28,9 @@ accepted, so the close-out can tell a NEW finding from an already-triaged one.
 > Source of truth is always the live advisor, not this list. This file only
 > records _why_ each residual finding is acceptable.
 
-## Security — 15 accepted (all `0029`, WARN)
+## Security — 16 accepted (all `0029`, WARN)
 
-All fourteen are SECURITY DEFINER functions that MUST stay `authenticated`-callable
+All sixteen are SECURITY DEFINER functions that MUST stay `authenticated`-callable
 over REST — the definer rights are load-bearing and each is verified safe (pins
 `set search_path`, caller-scoped output). They cannot be driven to zero without
 reversing a deliberate design, so they are the irreducible residue.
