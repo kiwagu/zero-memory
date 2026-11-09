@@ -11,6 +11,7 @@
 import { expect, test } from '@playwright/test';
 
 import {
+  RULE_FETCH_ATTRIBUTION_KEYS,
   RULE_GATE_SERIES_KEYS,
   seedInsightsUsage,
 } from '../helpers/insights.js';
@@ -113,6 +114,10 @@ test.describe('export_metrics over MCP @smoke', () => {
       expect(rawError).toBeNull();
       for (const point of rawSeries as Array<Record<string, unknown>>) {
         for (const key of RULE_GATE_SERIES_KEYS) {
+          expect(point).toHaveProperty(key);
+        }
+        // The attribution keys too: present on every day, null or not.
+        for (const key of RULE_FETCH_ATTRIBUTION_KEYS) {
           expect(point).toHaveProperty(key);
         }
       }

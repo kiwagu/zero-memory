@@ -49,6 +49,17 @@ The ledger starts counting from the first public release. Contract history
 from before any external client existed is not compatibility anyone must
 migrate across, so it is not carried here.
 
+## Additive changes
+
+Minor bumps: a new optional field, a new tool, a new enum member in a field
+clients only read. Nothing to migrate, and an older client keeps working; they
+are listed so a client can tell a value it never saw before from a value it
+should have handled. Listed from 7.4.0 on.
+
+| Change                                                                                                                                                                                                                                                                                                                                                                                                                              | Version | What a client should know                                                                                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every point of the `export_metrics` series and of `instance_metrics_series` carries seven nullable keys: `rules_delivered_full`, `rules_delivered_gate`, `rules_delivered_headline`, `rule_fetches_after_full`, `rule_fetches_after_gate`, `rule_fetches_after_headline`, `rule_fetches_unattributed`. `null` means not measured: a day before the user's first recorded rule delivery, or a point written before the keys existed. | 7.4.0   | Treat `null` as not measured, never as `0`: a ratio over a `null` denominator is undefined, not zero. On a measured day the four `rule_fetches_*` buckets add up to `rule_fetches`. A client that ignores the keys keeps working; every other key is unchanged. |
+
 ## Behavioural changes
 
 Changes that leave the contract's **shape** untouched — no field moved, no

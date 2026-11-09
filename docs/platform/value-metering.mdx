@@ -170,21 +170,28 @@ complete the picture:
 - an `ingest_chunk` row carries `guard_refusals`, the names of the guard hooks
   that refused an action in that chunk.
 
-The per-day series that `export_metrics` returns roll these up under ten
-keys:
+The per-day series that `export_metrics` returns roll these up under
+seventeen keys:
 
-| Key                     | Per day                                                |
-| ----------------------- | ------------------------------------------------------ |
-| `rule_gate_calls`       | calls whose standing rules went through the gate       |
-| `rules_chars_baseline`  | characters those rules would have taken whole          |
-| `rules_chars_delivered` | characters actually delivered                          |
-| `rules_judged`          | unpinned rules that went through it, over those calls  |
-| `rules_full`            | of those, the ones delivered whole                     |
-| `rule_fetches`          | reads of one rule by id that found it                  |
-| `guard_refusals`        | guard-hook refusals reported with ingested transcripts |
-| `judge_latency_ms_sum`  | the judge's latency, summed over those calls           |
-| `judge_unavailable`     | those calls whose judge did not answer                 |
-| `judge_input_tokens`    | `metadata.input_tokens` summed over the judge's rows   |
+| Key                           | Per day                                                                    |
+| ----------------------------- | -------------------------------------------------------------------------- |
+| `rule_gate_calls`             | calls whose standing rules went through the gate                           |
+| `rules_chars_baseline`        | characters those rules would have taken whole                              |
+| `rules_chars_delivered`       | characters actually delivered                                              |
+| `rules_judged`                | unpinned rules that went through it, over those calls                      |
+| `rules_full`                  | of those, the ones delivered whole                                         |
+| `rule_fetches`                | reads of one rule by id that found it                                      |
+| `guard_refusals`              | guard-hook refusals reported with ingested transcripts                     |
+| `judge_latency_ms_sum`        | the judge's latency, summed over those calls                               |
+| `judge_unavailable`           | those calls whose judge did not answer                                     |
+| `judge_input_tokens`          | `metadata.input_tokens` summed over the judge's rows                       |
+| `rules_delivered_full`        | rules the sessions received whole, over `rules_delivered`, pinned included |
+| `rules_delivered_gate`        | rules the sessions received as a gate line                                 |
+| `rules_delivered_headline`    | rules the sessions received as a headline                                  |
+| `rule_fetches_after_full`     | of `rule_fetches`, reads after the session received the rule whole         |
+| `rule_fetches_after_gate`     | of `rule_fetches`, reads after a gate line                                 |
+| `rule_fetches_after_headline` | of `rule_fetches`, reads after a headline                                  |
+| `rule_fetches_unattributed`   | of `rule_fetches`, reads attributed to no delivery                         |
 
 `rule_gate_calls` and `rules_judged` include the calls whose judge did not
 answer or was not asked; their rules arrive whole and count in `rules_full`.
@@ -197,7 +204,45 @@ the levels are what the judge would have delivered, and the characters
 delivered equal the baseline. The `/rules` page reads the per-rule breakdown
 from `rule_gate_stats(p_days)`, the signed-in user's own numbers only: per
 rule the calls, the count per level, the mean probability and the reads that
-found it, plus the refusals per guard.
+found it, plus the refusals per guard. Per rule it also carries what the
+sessions received at each level (`delivered_full`, `delivered_gate`,
+`delivered_headline`) and the reads attributed as below
+(`fetches_after_full`, `fetches_after_gate`, `fetches_after_headline`,
+`fetches_unattributed`). It lists every rule that was judged, delivered or
+read; a rule never judged has zero calls and no mean probability, and a read
+before the user's first recorded delivery is `unattributed`.
+
+#### Fetch attribution
+
+A read of one rule is attributed to the level at which the same transport
+session last received it. The candidate is the latest earlier `build_context`
+row with the same `mcp_session_id` within 24 hours, which may be the day
+before; if that call carried the rule in `rules_delivered`, the read lands in
+`rule_fetches_after_full`, `rule_fetches_after_gate` or
+`rule_fetches_after_headline` by that level. Otherwise it is
+`rule_fetches_unattributed`: a newer call of the session that did not carry
+the rule ends the attribution of an older one, as do a read with no session
+id, a read after rules sent only in the server instructions, and the first
+reads of a new session before its first `build_context`.
+
+From the day of a user's first `build_context` row that carries
+`rules_delivered`, the four buckets add up to `rule_fetches`, and a quiet day
+holds zeros. Every day before it holds `null` in all seven keys: rows written
+before the delivery record existed carry no delivered levels, so the measure
+is not taken rather than zero. The operator series (`instance_metrics_series`) sums the
+keys across users, and a day is `null` when any counted read that day belongs
+to a user-day that is not yet covered, or when no user-day is covered: a sum
+over mixed coverage would look measured while covering part of the
+population.
+
+`rule_fetches_after_headline / rules_delivered_headline` is a read
+intensity, not a probability. Reads are not deduplicated, a read can follow
+its delivery the next day, and the ratio can exceed 100%.
+
+A hook briefing runs in a transport session of its own, so a read the agent
+makes afterwards is not attributed to the hook's delivery: it falls to the
+agent session's own latest `build_context` within the window, or to
+`rule_fetches_unattributed` when there is none.
 
 ### Attribution
 

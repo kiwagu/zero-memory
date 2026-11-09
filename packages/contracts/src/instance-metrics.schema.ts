@@ -98,6 +98,43 @@ export const instanceMetricsSeriesPointSchema = z.object({
   judge_latency_ms_sum: z.number().int().nonnegative().default(0),
   judge_unavailable: z.number().int().nonnegative().default(0),
   judge_input_tokens: z.number().int().nonnegative().default(0),
+  // Rule read attribution: what the agent actually received per level, and
+  // the found reads of one rule attributed to the level the same session
+  // last received it at. Null on a day before the user's first recorded
+  // delivery, and on a point written before these keys existed: not
+  // measured, as opposed to zero.
+  rules_delivered_full: z.number().int().nonnegative().nullable().default(null),
+  rules_delivered_gate: z.number().int().nonnegative().nullable().default(null),
+  rules_delivered_headline: z
+    .number()
+    .int()
+    .nonnegative()
+    .nullable()
+    .default(null),
+  rule_fetches_after_full: z
+    .number()
+    .int()
+    .nonnegative()
+    .nullable()
+    .default(null),
+  rule_fetches_after_gate: z
+    .number()
+    .int()
+    .nonnegative()
+    .nullable()
+    .default(null),
+  rule_fetches_after_headline: z
+    .number()
+    .int()
+    .nonnegative()
+    .nullable()
+    .default(null),
+  rule_fetches_unattributed: z
+    .number()
+    .int()
+    .nonnegative()
+    .nullable()
+    .default(null),
   users_active: z.number().int().nonnegative(),
 });
 

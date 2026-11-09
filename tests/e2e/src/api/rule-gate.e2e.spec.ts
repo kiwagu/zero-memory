@@ -25,6 +25,7 @@ import {
   entityIdOf,
   passwordGrantToken,
   provisionE2EUser,
+  userRestClient,
 } from '../helpers/users.js';
 
 interface GatedRule {
@@ -231,7 +232,8 @@ test.describe('Rule gate over MCP @smoke', () => {
     const seeded: string[] = [];
     let cardId: string | undefined;
 
-    const mcp = await McpTestClient.connect(await passwordGrantToken(gated));
+    const token = await passwordGrantToken(gated);
+    const mcp = await McpTestClient.connect(token);
     try {
       const pinnedId = await seedRule(mcp, {
         anchor: 'the importer batches uploads in groups of fifty',
@@ -535,6 +537,31 @@ test.describe('Rule gate over MCP @smoke', () => {
       );
       expect(sessionIds.size).toBe(1);
       expect([...sessionIds][0]).toBeTruthy();
+
+      // The series attributes that read to what the session last received:
+      // the latest call before it was the secondary briefing (judge_rules:
+      // false), which delivered the rule whole. The four buckets add up to
+      // the day's found reads.
+      const { data: series, error: seriesError } = await userRestClient(
+        token
+      ).rpc('dashboard_metrics_series', { p_days: 1 });
+      expect(seriesError).toBeNull();
+      const today = (
+        series as Array<{
+          rule_fetches: number;
+          rule_fetches_after_full: number;
+          rule_fetches_after_gate: number;
+          rule_fetches_after_headline: number;
+          rule_fetches_unattributed: number;
+        }>
+      ).at(-1)!;
+      expect(today.rule_fetches_after_full).toBeGreaterThanOrEqual(1);
+      expect(
+        today.rule_fetches_after_full +
+          today.rule_fetches_after_gate +
+          today.rule_fetches_after_headline +
+          today.rule_fetches_unattributed
+      ).toBe(today.rule_fetches);
     } finally {
       await restoreAll([
         ['turn the gate off', () => setGate(subject, false)],

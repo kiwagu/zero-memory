@@ -26,6 +26,21 @@ const OPERATOR_ONLY = [
   'eval_runs',
 ] as const;
 
+// A series point as it was written before the rule gate's measures existed:
+// the base keys only. Every later key has to parse from this shape.
+const earlier = {
+  date: '1970-01-01',
+  recall_calls: 3,
+  captured: 1,
+  saved_tokens: 0,
+  write_tokens: 0,
+  briefing_hits: 1,
+  briefing_total: 2,
+  judged: 0,
+  relevant: 0,
+  used: 0,
+};
+
 describe('export_metrics input', () => {
   it('defaults days to 30 when omitted', () => {
     expect(exportMetricsInputSchema.parse({}).days).toBe(30);
@@ -136,9 +151,16 @@ describe('export_metrics output (stable-keyed contract)', () => {
         "recall_calls",
         "relevant",
         "rule_fetches",
+        "rule_fetches_after_full",
+        "rule_fetches_after_gate",
+        "rule_fetches_after_headline",
+        "rule_fetches_unattributed",
         "rule_gate_calls",
         "rules_chars_baseline",
         "rules_chars_delivered",
+        "rules_delivered_full",
+        "rules_delivered_gate",
+        "rules_delivered_headline",
         "rules_full",
         "rules_judged",
         "saved_tokens",
@@ -149,21 +171,36 @@ describe('export_metrics output (stable-keyed contract)', () => {
   });
 
   it('parses a point written before the rule-gate measures, as zeros', () => {
-    const earlier = {
-      date: '1970-01-01',
-      recall_calls: 3,
-      captured: 1,
-      saved_tokens: 0,
-      write_tokens: 0,
-      briefing_hits: 1,
-      briefing_total: 2,
-      judged: 0,
-      relevant: 0,
-      used: 0,
-    };
     const point = exportMetricsSeriesPointSchema.parse(earlier);
     expect(point.recall_calls).toBe(3);
     expect(point.rule_gate_calls).toBe(0);
     expect(point.judge_input_tokens).toBe(0);
+  });
+
+  it('parses a point written before fetch attribution as not measured', () => {
+    const point = exportMetricsSeriesPointSchema.parse(earlier);
+    expect(point.rules_delivered_full).toBeNull();
+    expect(point.rule_fetches_unattributed).toBeNull();
+  });
+
+  it('keeps a measured zero apart from not measured', () => {
+    expect(
+      exportMetricsSeriesPointSchema.parse({
+        ...earlier,
+        rule_fetches_after_headline: 0,
+      }).rule_fetches_after_headline
+    ).toBe(0);
+    expect(
+      exportMetricsSeriesPointSchema.parse({
+        ...earlier,
+        rule_fetches_after_headline: null,
+      }).rule_fetches_after_headline
+    ).toBeNull();
+    expect(() =>
+      exportMetricsSeriesPointSchema.parse({
+        ...earlier,
+        rule_fetches_after_headline: -1,
+      })
+    ).toThrow();
   });
 });
