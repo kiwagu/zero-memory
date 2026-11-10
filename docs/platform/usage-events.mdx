@@ -58,8 +58,12 @@ adding instrumentation.
 The rule delivery judge adds two kinds of `mcp_tool_call` metadata (see
 [Value metering](/docs/platform/value-metering#rule-gate-metering)): a
 `build_context` whose standing rules were judged carries `rule_gate`, ids and
-numbers only, and a read of one rule at `zm://rules/{id}` is its own row,
-tool `resource:rule`, with the `rule_id` and whether it was `found`.
+numbers only, every `build_context` carries `rules_delivered`, the id and
+level of each rule as the session received it, and a read of one rule at
+`zm://rules/{id}` is its own row, tool `resource:rule`, with the `rule_id` and
+whether it was `found`. Every row recorded inside an MCP transport session
+carries that session's id as `mcp_session_id`, which is how the read of a
+rule is matched to the call that delivered it.
 
 ### Recording is fire-and-forget
 

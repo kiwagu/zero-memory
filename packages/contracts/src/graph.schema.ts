@@ -159,3 +159,14 @@ export const contextRuleSchema = z.object({
   level: ruleDeliveryLevelSchema.optional(),
 });
 export type ContextRule = z.infer<typeof contextRuleSchema>;
+
+/**
+ * One rule a `build_context` call actually handed the agent, as its metering
+ * row records it: the rule's id and the level it arrived at once the result
+ * was fitted to the client. Identifiers only, never rule text.
+ */
+export const ruleDeliveredSchema = z.object({
+  id: ruleCandidateIdSchema,
+  level: ruleDeliveryLevelSchema,
+});
+export type RuleDelivered = z.infer<typeof ruleDeliveredSchema>;

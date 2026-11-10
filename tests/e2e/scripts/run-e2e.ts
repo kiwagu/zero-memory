@@ -849,9 +849,12 @@ const ensureApps = async (
   // TEST server runs extraction with the keyless deterministic extractor
   // (matches CI's env). Without this, ingest_conversation short-circuits before
   // the budget gate and the budget-degradation specs never see
-  // budget_exhausted. The REVIEW server is deliberately left at the product
-  // default so acceptance sees the standing posture; set ZM_INGEST_EXTRACT in
-  // the calling shell when the epic under review needs it on.
+  // budget_exhausted. The same switch keeps rule promotion key-free: the
+  // condition of a promoted rule is drafted deterministically, so no spec
+  // needs a model account to promote one. The REVIEW server is deliberately
+  // left at the product default so acceptance sees the standing posture; set
+  // ZM_INGEST_EXTRACT in the calling shell when the epic under review needs it
+  // on.
   const extractionEnv: Record<string, string> =
     contour.key === 'test'
       ? {

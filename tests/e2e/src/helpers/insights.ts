@@ -38,6 +38,22 @@ export const RULE_GATE_SERIES_KEYS = [
   'judge_input_tokens',
 ] as const;
 
+/**
+ * The rule gate's delivery and read-attribution measures: what the agent
+ * actually received per level, and the found reads attributed to the level
+ * the session last received each rule at. On every series point; `null`
+ * before a user's first recorded delivery, where they are not measured.
+ */
+export const RULE_FETCH_ATTRIBUTION_KEYS = [
+  'rules_delivered_full',
+  'rules_delivered_gate',
+  'rules_delivered_headline',
+  'rule_fetches_after_full',
+  'rule_fetches_after_gate',
+  'rule_fetches_after_headline',
+  'rule_fetches_unattributed',
+] as const;
+
 /** Overridable visible strings so the demo seed can present real-looking
  * data in published screenshots; specs assert on the defaults. */
 export interface InsightsFixture {

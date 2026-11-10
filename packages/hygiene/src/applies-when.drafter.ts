@@ -39,13 +39,18 @@ export interface AppliesWhenDraft {
   ranOnCallerKey: boolean;
 }
 
+/** Drafts the applicability line of a rule from its text. */
+export interface IAppliesWhenDrafter {
+  draft(ruleText: string, subjectId?: string): Promise<AppliesWhenDraft>;
+}
+
 /**
  * Drafts the applicability line of a rule from its text: the condition the
  * rule gate judges a task against. Every promoted rule carries one, pinned or
  * not, so a rule that arrives without one gets it from here, for the owner to
  * review. Generation, so it stays on the LLM.
  */
-export class AppliesWhenDrafter {
+export class AppliesWhenDrafter implements IAppliesWhenDrafter {
   async draft(ruleText: string, subjectId?: string): Promise<AppliesWhenDraft> {
     const model = process.env.ZM_HYGIENE_MODEL ?? DEFAULT_MODEL;
     const response = await llmGateway().callTool({
@@ -80,3 +85,41 @@ export class AppliesWhenDrafter {
     };
   }
 }
+
+/** The rule's own words that the deterministic condition quotes, at most. */
+const DETERMINISTIC_QUOTE_LIMIT = 200;
+
+/**
+ * A stable stand-in for smoke and e2e stacks that have no model account: it
+ * states the rule's first line as the condition, so a promotion there stores a
+ * predictable `applies_when` without a model call, and a test can assert it.
+ * Never on a serving stack — a condition that only repeats the rule's opening
+ * line tells the gate nothing a model's reading would.
+ */
+export class DeterministicAppliesWhenDrafter implements IAppliesWhenDrafter {
+  draft(ruleText: string): Promise<AppliesWhenDraft> {
+    const firstLine =
+      ruleText
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => line !== '') ?? '';
+    return Promise.resolve({
+      applies_when: `any task the rule covers: ${firstLine.slice(0, DETERMINISTIC_QUOTE_LIMIT)}`,
+      model: 'deterministic',
+      inputTokens: 0,
+      outputTokens: 0,
+      ranOnCallerKey: false,
+    });
+  }
+}
+
+/**
+ * The drafter this process runs: the model-backed one, or the deterministic
+ * stand-in under ZM_EXTRACTOR=deterministic — the same switch the extractor,
+ * usefulness judge, translator and ROI prober/judge ride, so key-free smoke
+ * and e2e stacks can promote rules without a model account.
+ */
+export const appliesWhenDrafterFromEnv = (): IAppliesWhenDrafter =>
+  process.env.ZM_EXTRACTOR === 'deterministic'
+    ? new DeterministicAppliesWhenDrafter()
+    : new AppliesWhenDrafter();

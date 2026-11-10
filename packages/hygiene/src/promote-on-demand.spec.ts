@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { NoModelKeyError } from '@workspace/llm';
+import { NoModelKeyError, setLlmGateway } from '@workspace/llm';
 
 import {
   AppliesWhenDraftError,
@@ -128,6 +128,10 @@ const personalMemory = {
 };
 
 describe('RuleCandidateDetector.promoteOnDemand', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('promotes a personal-scope memory to a General (user-layer) rule, distilling text', async () => {
     const { detector, upserts, distiller } = make(personalMemory);
 
@@ -271,6 +275,42 @@ describe('RuleCandidateDetector.promoteOnDemand', () => {
           metadata: expect.objectContaining({
             purpose: 'rule_distiller',
             model: 'drafter-model',
+          }),
+        }),
+      }),
+    ]);
+  });
+
+  it('drafts the condition without a model on a stack run with ZM_EXTRACTOR=deterministic', async () => {
+    vi.stubEnv('ZM_EXTRACTOR', 'deterministic');
+    const callTool = vi.fn().mockRejectedValue(new Error('gateway reached'));
+    setLlmGateway({ callTool, searchWeb: vi.fn() });
+    const { client, upserts, inserts } = fakeClient(personalMemory);
+    // No drafter argument: the detector picks its own, as every caller does.
+    const detector = new RuleCandidateDetector(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      client as any,
+      distillerReturning('unused')
+    );
+
+    const out = await detector.promoteOnDemand({
+      memoryId: MEMORY,
+      ownerId: OWNER,
+      ruleText: 'always squash\nbefore merging',
+    });
+
+    const condition = 'any task the rule covers: always squash';
+    expect(out.status).toBe('promoted');
+    expect(out.applies_when).toBe(condition);
+    expect(upserts[0]!.row).toMatchObject({ applies_when: condition });
+    expect(callTool).not.toHaveBeenCalled();
+    expect(metered(inserts)).toEqual([
+      expect.objectContaining({
+        row: expect.objectContaining({
+          quantity: 0,
+          metadata: expect.objectContaining({
+            purpose: 'rule_distiller',
+            model: 'deterministic',
           }),
         }),
       }),

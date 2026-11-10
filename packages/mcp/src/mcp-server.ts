@@ -100,6 +100,7 @@ import {
   type RecallOutput,
   type ReleaseOutput,
   type RememberOutput,
+  type RuleDelivered,
   type RuleGateBlock,
   type SessionReceiptOutput,
   type MoveMemoriesOutput,
@@ -144,7 +145,11 @@ import {
   resultBudgetFor,
   type FitPlan,
 } from './result-budget.js';
-import { renderRulesFooter, rulesByHeadline } from './rules-footer.js';
+import {
+  renderRulesFooter,
+  rulesByHeadline,
+  rulesDeliveredOf,
+} from './rules-footer.js';
 import { toolError, toolErrorFromThrown } from './tool-error.js';
 import {
   InProcessWorkClaims,
@@ -647,6 +652,8 @@ export interface ToolResultMetering {
   scopes: ReadScopeMetering;
   /** The rule gate's content-free summary for this call, when it ran (ids, levels, numbers). */
   ruleGate?: RuleGateBlock | null;
+  /** build_context only: the rules with an id as the session received them after fitting; ids and levels, never text. */
+  rulesDelivered?: RuleDelivered[];
 }
 
 /** How a read's search set was decided — the audit key of read metering. */
@@ -2285,6 +2292,9 @@ export const buildMcpServer = (deps: McpServerDeps): McpServer => {
             returnedByScope: scopeCounts(surfaced),
           },
           ruleGate: result.rule_gate ?? null,
+          // `shownRules` is final once `fitRead` has returned: the rules as
+          // the footer delivered them, after any cut to fit.
+          rulesDelivered: rulesDeliveredOf(shownRules),
         });
         return envelope;
       } catch (error) {

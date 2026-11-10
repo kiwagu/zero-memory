@@ -14,6 +14,7 @@ import { expect, test } from '@playwright/test';
 
 import { admin, psql } from '../helpers/board-store.js';
 import {
+  RULE_FETCH_ATTRIBUTION_KEYS,
   RULE_GATE_SERIES_KEYS,
   seedInsightsUsage,
 } from '../helpers/insights.js';
@@ -110,6 +111,11 @@ test.describe('operator surface: instance_metrics', () => {
     // users — not from the contract's defaults.
     for (const point of series as Array<Record<string, unknown>>) {
       for (const key of RULE_GATE_SERIES_KEYS) {
+        expect(point).toHaveProperty(key);
+      }
+      // The attribution keys are emitted on every day too, null when a day
+      // is not measured across the instance.
+      for (const key of RULE_FETCH_ATTRIBUTION_KEYS) {
         expect(point).toHaveProperty(key);
       }
     }

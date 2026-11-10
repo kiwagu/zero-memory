@@ -1,7 +1,16 @@
 import { ruleCandidateIdSchema } from '@workspace/contracts';
 import { describe, expect, it } from 'vitest';
 
-import { renderRulesFooter, rulesByHeadline } from './rules-footer.js';
+import {
+  renderRulesFooter,
+  rulesByHeadline,
+  rulesDeliveredOf,
+} from './rules-footer.js';
+
+const id = (n: number) =>
+  ruleCandidateIdSchema.parse(
+    `rlc_${String(n).repeat(16)}.${String(n).repeat(10)}`
+  );
 
 describe('renderRulesFooter', () => {
   it('renders full, gate and headline levels and points at the one-rule resource', () => {
@@ -58,11 +67,6 @@ describe('renderRulesFooter', () => {
 });
 
 describe('rulesByHeadline', () => {
-  const id = (n: number) =>
-    ruleCandidateIdSchema.parse(
-      `rlc_${String(n).repeat(16)}.${String(n).repeat(10)}`
-    );
-
   it('shows the chosen side by headline, keeping each id, and leaves the other side whole', () => {
     const whole =
       'ONE-LINE COMMITS (every project): the subject names the goal. More detail follows here.';
@@ -98,5 +102,90 @@ describe('rulesByHeadline', () => {
     expect(shown[2]).toBe(rules[2]);
     // With no id there is no way back to the text, so it stays whole.
     expect(shown[3]).toBe(rules[3]);
+  });
+});
+
+describe('rulesDeliveredOf', () => {
+  it('records each rule with an id at its level, whole when it has none', () => {
+    expect(
+      rulesDeliveredOf([
+        { id: id(1), text: 'A', pinned: true, level: 'full' },
+        {
+          id: id(2),
+          text: 'B',
+          pinned: false,
+          level: 'gate',
+          applies_when: 'deploys',
+        },
+        { id: id(3), text: 'C', pinned: false, level: 'headline' },
+        // Unjudged: shadow mode, an unavailable judge, an ungated call.
+        { id: id(4), text: 'D', pinned: false },
+        // No id: it cannot be fetched, so it is not recorded.
+        { text: 'E', pinned: false },
+      ])
+    ).toEqual([
+      { id: id(1), level: 'full' },
+      { id: id(2), level: 'gate' },
+      { id: id(3), level: 'headline' },
+      { id: id(4), level: 'full' },
+    ]);
+  });
+
+  it('carries ids and levels only', () => {
+    const delivered = rulesDeliveredOf([
+      {
+        id: id(1),
+        text: 'SECRET WORDING OF THE RULE',
+        pinned: true,
+        level: 'gate',
+        applies_when: 'SECRET CONDITION',
+      },
+      { id: id(2), text: 'ANOTHER WORDING', pinned: false },
+    ]);
+
+    expect(delivered).toHaveLength(2);
+    for (const entry of delivered) {
+      expect(Object.keys(entry).sort()).toEqual(['id', 'level']);
+    }
+    expect(JSON.stringify(delivered)).not.toContain('SECRET');
+    expect(JSON.stringify(delivered)).not.toContain('WORDING');
+  });
+
+  it('is empty when no rule has an id', () => {
+    expect(rulesDeliveredOf([{ text: 'E', pinned: false }])).toEqual([]);
+  });
+
+  it('follows the fitting, pinned rules too', () => {
+    const rules = [
+      {
+        id: id(1),
+        text: 'ONE: whole text one.',
+        pinned: false,
+        level: 'full' as const,
+      },
+      { id: id(2), text: 'TWO: whole text two.', pinned: true },
+      {
+        id: id(3),
+        text: 'THREE',
+        pinned: false,
+        level: 'gate' as const,
+        applies_when: 'deploys',
+      },
+      { text: 'NO ID: stays whole', pinned: false },
+    ];
+
+    const unpinnedCut = rulesByHeadline(rules, false);
+    expect(rulesDeliveredOf(unpinnedCut)).toEqual([
+      { id: id(1), level: 'headline' },
+      { id: id(2), level: 'full' },
+      { id: id(3), level: 'headline' },
+    ]);
+
+    const allCut = rulesByHeadline(unpinnedCut, true);
+    expect(rulesDeliveredOf(allCut)).toEqual([
+      { id: id(1), level: 'headline' },
+      { id: id(2), level: 'headline' },
+      { id: id(3), level: 'headline' },
+    ]);
   });
 });

@@ -214,7 +214,7 @@
   "rules.enforcedBy.label": "Enforced by guard",
   "rules.enforcedBy.placeholder": "guard name, e.g. one_line_commit",
   "rules.stats.title": "Delivery over the last 30 days",
-  "rules.stats.line": "{calls} calls · full {full} · gate {gate} · headline {headline} · mean p {meanP} · fetched after headline {fetches}",
+  "rules.stats.line": "{calls} calls · full {full} · gate {gate} · headline {headline} · mean p {meanP} · received whole {deliveredFull} · by gate {deliveredGate} · by headline {deliveredHeadline} · reads {fetches} · read after headline {fetchesAfterHeadline}",
   "rules.stats.refusals": "Guard refusals: {list}",
   "reflections.title": "Reflections",
   "reflections.description": "Clusters of related episodes distilled into one living fact. Approving writes the consolidated memory; the source episodes stay and simply fade in ranking.",

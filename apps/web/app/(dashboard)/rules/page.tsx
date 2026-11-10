@@ -76,7 +76,11 @@ const ruleGateStatsSchema = z.object({
       gate: z.number(),
       headline: z.number(),
       mean_p: z.number().nullable(),
+      delivered_full: z.number(),
+      delivered_gate: z.number(),
+      delivered_headline: z.number(),
       fetches: z.number(),
+      fetches_after_headline: z.number(),
     })
   ),
   refusals: z.array(z.object({ guard: z.string(), count: z.number() })),
@@ -227,7 +231,11 @@ export default async function RulesPage({
         gate: rule.gate,
         headline: rule.headline,
         meanP: rule.mean_p,
+        deliveredFull: rule.delivered_full,
+        deliveredGate: rule.delivered_gate,
+        deliveredHeadline: rule.delivered_headline,
         fetches: rule.fetches,
+        fetchesAfterHeadline: rule.fetches_after_headline,
       },
     ])
   );

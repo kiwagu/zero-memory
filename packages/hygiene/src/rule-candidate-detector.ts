@@ -22,8 +22,9 @@ import {
   type RuleTargetLayer,
 } from './rule-candidate.js';
 import {
-  AppliesWhenDrafter,
+  appliesWhenDrafterFromEnv,
   type AppliesWhenDraft,
+  type IAppliesWhenDrafter,
 } from './applies-when.drafter.js';
 import {
   RuleDistiller,
@@ -93,7 +94,7 @@ export class RuleCandidateDetector {
     private readonly client: Client = createServiceRoleClient(),
     private readonly distiller: RuleDistiller = new RuleDistiller(),
     private readonly config: IncubatorConfig = DEFAULT_INCUBATOR_CONFIG,
-    private readonly drafter: AppliesWhenDrafter = new AppliesWhenDrafter()
+    private readonly drafter: IAppliesWhenDrafter = appliesWhenDrafterFromEnv()
   ) {}
 
   /**
