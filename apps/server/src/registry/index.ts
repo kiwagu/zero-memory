@@ -240,7 +240,8 @@ export const register = (c = container): void => {
   // ZM_EXTRACTOR=deterministic is a smoke/test override (no API key needed);
   // production always runs the model-backed extractor. The usefulness judge and
   // the write-triggered translator ride the same switch — deterministic doubles
-  // keep smoke runs key-free.
+  // keep smoke runs key-free. So does the applies_when drafter, which the
+  // hygiene package picks by the same switch rather than this registry.
   if (process.env.ZM_EXTRACTOR === 'deterministic') {
     c.registerSingleton(EXTRACTOR, DeterministicExtractor);
     c.registerSingleton(USEFULNESS_JUDGE, DeterministicUsefulnessJudge);

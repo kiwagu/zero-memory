@@ -1,9 +1,12 @@
 import { setLlmGateway, type LlmToolCallRequest } from '@workspace/llm';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   AppliesWhenDraftError,
   AppliesWhenDrafter,
+  DeterministicAppliesWhenDrafter,
+  appliesWhenDrafterFromEnv,
+  type IAppliesWhenDrafter,
 } from './applies-when.drafter.js';
 
 const RULE = 'Keep migrations forward-only. Never edit an applied one.';
@@ -71,5 +74,66 @@ describe('AppliesWhenDrafter', () => {
     answering({ applies_when: 'x'.repeat(401) });
 
     await expect(new AppliesWhenDrafter().draft(RULE)).rejects.toThrow();
+  });
+});
+
+/** Installs a gateway that fails any call: the deterministic path must not make one. */
+const unreachable = () => {
+  const callTool = vi.fn().mockRejectedValue(new Error('gateway reached'));
+  setLlmGateway({ callTool, searchWeb: vi.fn() });
+  return callTool;
+};
+
+describe('DeterministicAppliesWhenDrafter', () => {
+  it("states the rule's first non-empty line as the condition, at no token cost", async () => {
+    const callTool = unreachable();
+
+    // Called through the port, as the detector does, which names its owner.
+    const drafter: IAppliesWhenDrafter = new DeterministicAppliesWhenDrafter();
+
+    const draft = await drafter.draft(
+      '\n  \n  Keep migrations forward-only.  \nNever edit an applied one.\n',
+      OWNER
+    );
+
+    expect(draft).toEqual({
+      applies_when: 'any task the rule covers: Keep migrations forward-only.',
+      model: 'deterministic',
+      inputTokens: 0,
+      outputTokens: 0,
+      ranOnCallerKey: false,
+    });
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it('keeps a long one-line rule inside the 400-character condition limit', async () => {
+    const draft = await new DeterministicAppliesWhenDrafter().draft(
+      'x'.repeat(500)
+    );
+
+    expect(draft.applies_when).toBe(
+      `any task the rule covers: ${'x'.repeat(200)}`
+    );
+    expect(draft.applies_when.length).toBeLessThanOrEqual(400);
+  });
+});
+
+describe('appliesWhenDrafterFromEnv', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('is the deterministic drafter under ZM_EXTRACTOR=deterministic', () => {
+    vi.stubEnv('ZM_EXTRACTOR', 'deterministic');
+
+    expect(appliesWhenDrafterFromEnv()).toBeInstanceOf(
+      DeterministicAppliesWhenDrafter
+    );
+  });
+
+  it('is the model-backed drafter otherwise', () => {
+    vi.stubEnv('ZM_EXTRACTOR', '');
+
+    expect(appliesWhenDrafterFromEnv()).toBeInstanceOf(AppliesWhenDrafter);
   });
 });

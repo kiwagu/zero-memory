@@ -90,10 +90,12 @@ rule would otherwise go out without one (a `promote_rule` with its own text, a
 draft the distiller left without one). Only on an instance with no model key
 does the rule go through without one, for the owner to write on `/rules`; a
 model that is asked and fails fails the call, as a failed distillation does.
-The server's
-`rules:applies-when-draft` command runs it over an owner's promoted rules that
-lack one and stores each drafted line, which the owner reviews and edits on
-`/rules`.
+Under `ZM_EXTRACTOR=deterministic` a deterministic drafter writes the
+condition from the rule's first line instead, so key-free smoke and e2e stacks
+promote rules without a model; never set it on a serving stack. The server's
+`rules:applies-when-draft` command always runs the model-backed drafter over an
+owner's promoted rules that lack one and stores each drafted line, which the
+owner reviews and edits on `/rules`.
 
 ## Usage valence: reinforcement and stale suspects
 

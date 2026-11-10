@@ -22,7 +22,9 @@ const adminClient = (): SupabaseClient =>
 const ruleRow = async (memoryId: string) => {
   const { data } = await adminClient()
     .from('rule_candidates')
-    .select('status, target_layer, applies_scope, rule_text, useful_sessions')
+    .select(
+      'status, target_layer, applies_scope, rule_text, applies_when, useful_sessions'
+    )
     .eq('memory_id', memoryId)
     .maybeSingle();
   return data;
@@ -63,6 +65,11 @@ test.describe('promote_rule (on-demand) over MCP', () => {
       expect(row?.status).toBe('promoted');
       expect(row?.target_layer).toBe('user');
       expect(row?.rule_text).toContain('always prefer bun over npm');
+      // Drafted by the keyless drafter this stack runs with, so no model
+      // account is needed to promote.
+      expect(row?.applies_when).toBe(
+        'any task the rule covers: promote-rule marker: always prefer bun over npm.'
+      );
       expect(row?.useful_sessions).toBe(0);
 
       // This same session sees its freshly promoted General rule in the next
