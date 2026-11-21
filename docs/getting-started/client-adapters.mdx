@@ -199,7 +199,10 @@ hide the watcher's stored server URL and OAuth token and leave briefing silently
 dead on a fully authorized machine; both the plugin and the installer restore the
 real home from the password database. And `HERMES_HOME` may name either the
 Hermes root or a profile directory, and the installer distinguishes them
-instead of appending a profile name twice.
+instead of appending a profile name twice. In a root, the root itself is the
+profile Hermes calls `default` (`HERMES_PROFILE=default`), and a directory under
+`profiles/` counts as a profile only when Hermes counts it, so the installer
+never installs into the tombstones Hermes keeps for removed profiles.
 
 ## VS Code and Copilot
 

@@ -27,6 +27,7 @@
 #   bash deploy-zm-hermes.sh /path/to/bundle-dir   # PACKAGE a guest bundle
 #   ZM_SERVER_URL=https://memory.example.com/mcp bash deploy-zm-hermes.sh
 #   HERMES_PROFILE=me-coder bash deploy-zm-hermes.sh   # a non-default profile
+#   HERMES_PROFILE=default bash deploy-zm-hermes.sh    # the Hermes home itself
 set -euo pipefail
 
 # --- the REAL home, when HOME is a Hermes profile sandbox -------------------
@@ -154,6 +155,17 @@ fi
 # INSTALL MODE — wire THIS machine's Hermes profile.
 # ============================================================================
 [ -d "$HERMES_ROOT" ] || { echo "ERROR: no Hermes home at $HERMES_ROOT (set HERMES_HOME)." >&2; exit 1; }
+# Absolute from here on: the checks below look at where the directory sits (is
+# its parent profiles/?), which a relative HERMES_HOME such as `.` hides. The
+# logical spelling keeps a symlinked profile's name and place; when it names
+# another directory than the path itself (`link/..` collapses before the link
+# is followed), the physical one is taken instead.
+if hermes_root_logical="$(CDPATH='' cd -L -- "$HERMES_ROOT" 2>/dev/null && pwd -L)" &&
+  [ "$hermes_root_logical" -ef "$HERMES_ROOT" ]; then
+  HERMES_ROOT="$hermes_root_logical"
+else
+  HERMES_ROOT="$(CDPATH='' cd -P -- "$HERMES_ROOT" && pwd -P)"
+fi
 
 # --- which profile? ---------------------------------------------------------
 # Hermes keeps each profile's config, plugins and sessions apart, so installing
@@ -168,31 +180,97 @@ fi
 #
 # Appending the profile name to a path that already ends in it is exactly the
 # failure this resolves: it produced .../profiles/me-coder/profiles/me-coder.
-if [ -d "$HERMES_ROOT/profiles" ]; then
-  # A root layout. Pick the named profile, or the only one there is.
+#
+# The root is a profile too: Hermes calls its own home `default`, and that name
+# is reserved for it. And not every directory under profiles/ is a profile.
+# Hermes keeps its own state there: a removed profile leaves a tombstone in the
+# hidden profiles/.deleted, and its directory can come back while the
+# tombstone stays. So a directory counts as a profile only when Hermes would
+# count it. Counting the tombstone dir once installed the plugin there, and
+# every `hermes` call then seeded a whole profile nobody uses.
+
+# hermes_profile_problem <profiles dir> <name>: why Hermes would not treat
+# <profiles dir>/<name> as a live profile, or nothing when it would. Hermes'
+# own tests: a valid profile id other than the reserved `default`, no
+# tombstone, a directory (a symlink to one counts) holding one of the files
+# that mark a profile.
+hermes_profile_problem() {
+  local marker
+  case "$2" in
+    "" | [!abcdefghijklmnopqrstuvwxyz0123456789]* | *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*)
+      echo "'$2' is not a Hermes profile name"; return 0 ;;
+    default)
+      echo "'default' is reserved for the Hermes home itself"; return 0 ;;
+  esac
+  if [ "${#2}" -gt 64 ]; then echo "'$2' is not a Hermes profile name"; return 0; fi
+  if [ -e "$1/.deleted/$2" ]; then echo "profile '$2' was removed (its tombstone is $1/.deleted/$2)"; return 0; fi
+  if [ ! -d "$1/$2" ]; then echo "no such Hermes profile: $1/$2"; return 0; fi
+  for marker in config.yaml .env SOUL.md profile.yaml auth.json state.db; do
+    if [ -f "$1/$2/$marker" ] || [ -L "$1/$2/$marker" ]; then return 0; fi
+  done
+  echo "$1/$2 holds none of the files that make a Hermes profile"
+}
+
+hermes_root_parent="$(dirname "$HERMES_ROOT")"
+if [ "$(basename "$hermes_root_parent")" = "profiles" ]; then
+  # HERMES_HOME names a profile directory itself, as a running Hermes session
+  # exports it: held to the same test as a profile chosen from the root, and
+  # before anything else about it, so a removed profile is refused whatever it
+  # holds. A named profile is honored only when it agrees with the path:
+  # silently installing somewhere other than where the user pointed is worse
+  # than refusing.
+  PROFILE_DIR="$HERMES_ROOT"
+  actual="$(basename "$PROFILE_DIR")"
+  problem="$(hermes_profile_problem "$hermes_root_parent" "$actual")"
+  if [ -n "$problem" ]; then echo "ERROR: HERMES_HOME=$PROFILE_DIR: $problem." >&2; exit 1; fi
+  if [ -n "$PROFILE" ] && [ "$PROFILE" != "$actual" ]; then
+    echo "ERROR: HERMES_HOME is the profile '$actual', but HERMES_PROFILE=$PROFILE was given." >&2
+    echo "       Point HERMES_HOME at the Hermes ROOT (~/.hermes) to choose a profile by name." >&2
+    exit 1
+  fi
+  say "Hermes profile: $actual ($PROFILE_DIR)"
+elif [ -d "$HERMES_ROOT/profiles" ]; then
+  # A root layout. Pick the named profile, or the only one there is, or the
+  # root itself when profiles/ holds no profile at all.
   if [ -z "$PROFILE" ]; then
-    count="$(find "$HERMES_ROOT/profiles" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
-    if [ "$count" = "1" ]; then
-      PROFILE="$(basename "$(find "$HERMES_ROOT/profiles" -mindepth 1 -maxdepth 1 -type d)")"
-    elif [ "$count" = "0" ]; then
-      echo "ERROR: no profiles under $HERMES_ROOT/profiles." >&2
+    # Every entry, symlinks included (Hermes follows them, and a symlinked
+    # profiles/ too). A listing that fails must stop the run: read as empty,
+    # it would pick the root silently. A name with a newline in it is no
+    # profile name, so splitting on newlines loses no profile.
+    if ! listing="$(find -H "$HERMES_ROOT/profiles" -mindepth 1 -maxdepth 1 -printf '%f\n')"; then
+      echo "ERROR: cannot read $HERMES_ROOT/profiles to find the Hermes profiles." >&2
       exit 1
+    fi
+    named=()
+    while IFS= read -r name; do
+      [ -z "$(hermes_profile_problem "$HERMES_ROOT/profiles" "$name")" ] || continue
+      named+=("$name")
+    done <<< "$listing"
+    if [ "${#named[@]}" = "1" ]; then
+      PROFILE="${named[0]}"
+    elif [ "${#named[@]}" = "0" ]; then
+      PROFILE="default"
     else
-      echo "ERROR: $count Hermes profiles found. Name one: HERMES_PROFILE=<name> bash $(basename "$0")" >&2
-      find "$HERMES_ROOT/profiles" -mindepth 1 -maxdepth 1 -type d -printf '  %f\n' >&2
+      echo "ERROR: ${#named[@]} Hermes profiles found. Name one: HERMES_PROFILE=<name> bash $(basename "$0")" >&2
+      echo "       (HERMES_PROFILE=default is $HERMES_ROOT itself)" >&2
+      printf '  %s\n' "${named[@]}" >&2
       exit 1
     fi
   fi
-  PROFILE_DIR="$HERMES_ROOT/profiles/$PROFILE"
-  [ -d "$PROFILE_DIR" ] || { echo "ERROR: no such Hermes profile: $PROFILE_DIR" >&2; exit 1; }
+  if [ "$PROFILE" = "default" ]; then
+    PROFILE_DIR="$HERMES_ROOT"
+  else
+    problem="$(hermes_profile_problem "$HERMES_ROOT/profiles" "$PROFILE")"
+    if [ -n "$problem" ]; then echo "ERROR: HERMES_PROFILE=$PROFILE: $problem." >&2; exit 1; fi
+    PROFILE_DIR="$HERMES_ROOT/profiles/$PROFILE"
+  fi
   say "Hermes profile: $PROFILE ($PROFILE_DIR)"
 elif [ -f "$HERMES_ROOT/config.yaml" ] || [ -d "$HERMES_ROOT/plugins" ]; then
-  # HERMES_HOME already IS the profile (or a single-profile home). A named
-  # profile is honored only when it agrees with the path — silently installing
-  # somewhere other than where the user pointed is worse than refusing.
+  # A Hermes home without profiles/: its one profile, which Hermes calls
+  # `default` (its directory's own name is still accepted, as it always was).
   PROFILE_DIR="$HERMES_ROOT"
-  actual="$(basename "$PROFILE_DIR")"
-  if [ -n "$PROFILE" ] && [ "$PROFILE" != "$actual" ]; then
+  actual="default"
+  if [ -n "$PROFILE" ] && [ "$PROFILE" != "default" ] && [ "$PROFILE" != "$(basename "$PROFILE_DIR")" ]; then
     echo "ERROR: HERMES_HOME is the profile '$actual', but HERMES_PROFILE=$PROFILE was given." >&2
     echo "       Point HERMES_HOME at the Hermes ROOT (~/.hermes) to choose a profile by name." >&2
     exit 1

@@ -104,6 +104,16 @@ previous content is backed up under `~/.local/state/zero-memory/backups/`.
 Finish with a one-time `zero-memory-watcher login <url>` if the machine is not
 authorized yet.
 
+Which profile: run from inside a Hermes session, `HERMES_HOME` already names
+the profile. When it names the Hermes root instead (`~/.hermes` by default),
+`HERMES_PROFILE=<name>` chooses a named profile and `HERMES_PROFILE=default`
+the root itself (the profile Hermes calls `default`). Without it, the installer
+takes the only named profile under `profiles/`, or the root when there is none,
+and refuses to guess between several. A directory under `profiles/` counts as a
+profile only when Hermes counts it: a valid profile name, one of the files that
+mark a profile, and no tombstone from a removed profile. The installer refuses
+to install into anything else, however it is named.
+
 ## The `HOME` gotcha this plugin fixes
 
 Hermes runs its agent with `HOME` pointed at `<HERMES_HOME>/<profile>/home`.
