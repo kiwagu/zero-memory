@@ -51,6 +51,15 @@ app host connects the returned server to a transport.
   way out and reported (never cut) when it passes the budget. The optional
   `resultBudget` dep keeps a reported limit for the rest of the session, and
   `onResultFit` meters each fit, sizes and counts only.
+- Open output schemas (`output-schema.ts`): every tool's published
+  `outputSchema` leaves its objects open to keys they do not list, at any
+  depth, where the SDK would close each one with `additionalProperties: false`.
+  A client checks `structuredContent` against the tool list it fetched when it
+  connected, and a session outlives a deploy, so a closed object turned every
+  output key added later into a refused call until the client reconnected.
+  The server's own output check is unchanged: its zod objects already accept
+  keys they do not list. Its spec reproduces a client holding the previous
+  build's list.
 - `IWorkClaims` / `InProcessWorkClaims` / `workClaimKey` — one queued or
   running background scan or benchmark per owner. The default holds the
   claims in this process; a deployment whose background work runs on a worker

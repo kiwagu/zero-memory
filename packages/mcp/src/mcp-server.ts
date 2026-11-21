@@ -138,6 +138,7 @@ import {
 import { createRoiRunner, type RoiProbeCase } from '@workspace/roi';
 import { z } from 'zod';
 
+import { openOutputSchemas } from './output-schema.js';
 import {
   fitResult,
   renderFitNote,
@@ -1137,6 +1138,9 @@ export const buildMcpServer = (deps: McpServerDeps): McpServer => {
       instructions,
     }
   );
+  // Before any tool registers: an output key added later must not break a
+  // client that connected before the deploy.
+  openOutputSchemas(server);
 
   // The agent principal the activity feed attributes: the client's
   // self-declared name from the initialize handshake. Resolved lazily at call

@@ -63,6 +63,10 @@ The MCP surface itself carries the contract, not just the schemas behind it.
 Every success payload travels twice, as the protocol recommends: in
 `structuredContent`, validated against the tool's declared output schema, and
 as a compact JSON text block mirroring it for clients that only read text.
+Each published output schema leaves its objects open to keys they do not
+list, at any depth. A client checks `structuredContent` against the tool list
+it fetched when it connected, and a session outlives a deploy, so a key added
+in a later minor release must not fail that check.
 Read and write results add a third, human-readable footer block. On
 `remember`, `recall`, and `build_context` it carries the session-state line
 (attached project, thread), and read results append the standing reminder to
@@ -179,19 +183,25 @@ Deprecations are declared, not discovered. The public
 [deprecations ledger](/docs/DEPRECATIONS) records what is deprecated, since
 which contract version, what replaces it, and when it will be removed, which
 is **never earlier than the next major version**, plus every breaking change a
-client must act on. Evolution is additive by preference: new optional fields
-and new tools (minor bumps) over breaking changes.
+client must act on. Evolution is additive by preference: new optional fields,
+new output keys and new tools (minor bumps) over breaking changes. Additive
+holds for a client that is already connected too: a key added to a tool's
+output, at any depth, passes a client that checks results against the schema
+it fetched before the deploy. That holds for a tool list fetched from contract
+7.5.0 on; a client holding a list from an earlier build keeps its closed
+schemas until it fetches the tool list again, which a reconnect does.
 
 ## Writing a client against it
 
 An MCP client should read
 `capabilities.experimental["zero-memory/contract"].version` from `initialize`
-and branch on structured error codes, never on message text. Messages are for
-humans and may be reworded in any release. The advice holds on every surface:
-a write rejected for something the caller can fix (a secret in the content, a
-memory that is not an open loop, a missing id) arrives as `validation_failed`,
-`conflict` or `not_found`, not as `internal`, which is reserved for failures
-no caller can act on. There is one deliberate refinement. A handful of
+and branch on structured error codes, never on message text. It should ignore
+output keys it does not know: a minor release may add them at any depth.
+Messages are for humans and may be reworded in any release. The advice holds
+on every surface: a write rejected for something the caller can fix (a secret
+in the content, a memory that is not an open loop, a missing id) arrives as
+`validation_failed`, `conflict` or `not_found`, not as `internal`, which is
+reserved for failures no caller can act on. There is one deliberate refinement. A handful of
 `validation_failed` messages start with a stable, documented prefix that IS
 part of the contract: `scope_target_required:` and
 `project_hint_unresolvable:` for refused writes, `secret_content_rejected:`

@@ -14,8 +14,9 @@ itself, independent of any package version:
 
 - **major** — a breaking change: a field removed or renamed, a type narrowed, a
   tool withdrawn.
-- **minor** — an additive change: a new optional field, a new tool, a new enum
-  member in a field clients only read.
+- **minor** — an additive change: a new optional field, a new key in a tool's
+  output at any depth, a new tool, a new enum member in a field clients only
+  read.
 - **patch** — wording only.
 
 ## Rules for adding an entry
@@ -51,14 +52,24 @@ migrate across, so it is not carried here.
 
 ## Additive changes
 
-Minor bumps: a new optional field, a new tool, a new enum member in a field
-clients only read. Nothing to migrate, and an older client keeps working; they
-are listed so a client can tell a value it never saw before from a value it
-should have handled. Listed from 7.4.0 on.
+Minor bumps: a new optional field, a new key in a tool's output, a new tool, a
+new enum member in a field clients only read. Nothing to migrate, and an older
+client keeps working; they are listed so a client can tell a value it never saw
+before from a value it should have handled. Listed from 7.4.0 on.
 
-| Change                                                                                                                                                                                                                                                                                                                                                                                                                              | Version | What a client should know                                                                                                                                                                                                                                       |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Every point of the `export_metrics` series and of `instance_metrics_series` carries seven nullable keys: `rules_delivered_full`, `rules_delivered_gate`, `rules_delivered_headline`, `rule_fetches_after_full`, `rule_fetches_after_gate`, `rule_fetches_after_headline`, `rule_fetches_unattributed`. `null` means not measured: a day before the user's first recorded rule delivery, or a point written before the keys existed. | 7.4.0   | Treat `null` as not measured, never as `0`: a ratio over a `null` denominator is undefined, not zero. On a measured day the four `rule_fetches_*` buckets add up to `rule_fetches`. A client that ignores the keys keeps working; every other key is unchanged. |
+An older client keeps working without reconnecting, too. A client keeps the
+tool list it fetched when it connected, a session outlives a deploy, and a
+client may check every `structuredContent` against the output schemas in that
+list. Every published output schema leaves its objects open to keys they do not
+list, at any depth, so a key added in a later minor passes that check. A client
+must ignore output keys it does not know. This holds from 7.5.0 on: a session
+whose tool list came from an earlier build keeps the closed schemas until it
+fetches the tool list again, which a reconnect does.
+
+| Change                                                                                                                                                                                                                                                                                                                                                                                                                              | Version | What a client should know                                                                                                                                                                                                                                                                                                    |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every point of the `export_metrics` series and of `instance_metrics_series` carries seven nullable keys: `rules_delivered_full`, `rules_delivered_gate`, `rules_delivered_headline`, `rule_fetches_after_full`, `rule_fetches_after_gate`, `rule_fetches_after_headline`, `rule_fetches_unattributed`. `null` means not measured: a day before the user's first recorded rule delivery, or a point written before the keys existed. | 7.4.0   | Treat `null` as not measured, never as `0`: a ratio over a `null` denominator is undefined, not zero. On a measured day the four `rule_fetches_*` buckets add up to `rule_fetches`. A client that ignores the keys keeps working; every other key is unchanged.                                                              |
+| Every tool's published `outputSchema` leaves its objects open: no object carries `additionalProperties: false`, at any depth. Which keys each object lists, and which of them are required, is unchanged.                                                                                                                                                                                                                           | 7.5.0   | Nothing to change. A key you do not know is allowed and safe to ignore, and checking `structuredContent` against the published schema still checks every key it lists. A session that fetched its tool list from a build before 7.5.0 keeps the closed schemas until it fetches the tool list again, which a reconnect does. |
 
 ## Behavioural changes
 
