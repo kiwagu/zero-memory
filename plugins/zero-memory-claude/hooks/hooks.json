@@ -5,11 +5,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher brief session-start"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" brief session-start"
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher guide"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" guide"
           }
         ]
       }
@@ -19,11 +19,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher brief task"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" brief task"
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher status"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" status"
           }
         ]
       }
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher receipt",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" receipt",
             "timeout": 10
           }
         ]
@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher nudge"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" nudge"
           }
         ]
       }
@@ -56,7 +56,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher nudge"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" nudge"
           }
         ]
       },
@@ -65,7 +65,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher landing"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" landing"
           }
         ]
       }
@@ -76,7 +76,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher nudge"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" nudge"
           }
         ]
       }
@@ -86,7 +86,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher nudge"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/zero-memory-watcher\" nudge"
           }
         ]
       }

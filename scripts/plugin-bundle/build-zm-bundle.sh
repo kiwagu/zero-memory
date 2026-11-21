@@ -292,9 +292,14 @@ EOF
 CLAUDE="$(command -v claude || true)"
 [ -z "$CLAUDE" ] && [ -x "$HOME/.local/bin/claude" ] && CLAUDE="$HOME/.local/bin/claude"
 if [ -n "$CLAUDE" ]; then
-  "$CLAUDE" plugin validate "$EXPORT_DIR" --strict >/dev/null 2>&1 \
-    && say "Bundle staged and Claude marketplace validated: $EXPORT_DIR" \
-    || warn "Bundle staged, but Claude validation warned — inspect $EXPORT_DIR."
+  # The validator's findings are printed: a bare "warned" sends whoever builds
+  # the bundle hunting for a reason the validator already gave.
+  if validation="$("$CLAUDE" plugin validate "$EXPORT_DIR" --strict 2>&1)"; then
+    say "Bundle staged and Claude marketplace validated: $EXPORT_DIR"
+  else
+    warn "Bundle staged, but Claude validation warned ($EXPORT_DIR):"
+    printf '%s\n' "$validation" | sed 's/^/    /'
+  fi
 else
   say "Bundle staged: $EXPORT_DIR (claude CLI absent — skipped marketplace validation)"
 fi

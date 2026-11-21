@@ -1,7 +1,16 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   hookCommand,
@@ -175,21 +184,99 @@ describe('the plugin channel matches its committed manifest', () => {
     for (const [event, groups] of Object.entries(raw.hooks)) {
       for (const group of groups) {
         for (const hook of group.hooks ?? []) {
-          const command = hook.command ?? '';
-          const marker = `${WATCHER_BIN_NAME} `;
-          const at = command.indexOf(marker);
+          // The binary path may be quoted: "…/zero-memory-watcher" brief task.
+          const call = new RegExp(`${WATCHER_BIN_NAME}["']? (.*)$`).exec(
+            hook.command ?? ''
+          );
           // A hook that does not call our binary is not ours to declare.
-          if (at < 0) continue;
+          if (!call) continue;
           committed.push({
             event,
             ...(group.matcher ? { matcher: group.matcher } : {}),
-            command: command.slice(at + marker.length),
+            command: call[1] ?? '',
             ...(hook.timeout === undefined ? {} : { timeout: hook.timeout }),
           });
         }
       }
     }
     expect(wiringOf(committed)).toEqual(wiringOf(hookManifest('plugin')));
+  });
+});
+
+/**
+ * Claude Code runs a shell-form plugin hook through a shell, with the plugin's
+ * own directory exported as `CLAUDE_PLUGIN_ROOT` for the shell to expand, and
+ * that directory can hold a space (a Windows user folder, a renamed home).
+ * Unquoted, the command then splits at the space and the hook fires without ever
+ * reaching the binary, with nothing to say so. Each committed command is run
+ * against a plugin root with a space in it and must call the bundled binary with
+ * exactly the arguments the declaration names. The second case writes the root
+ * into the text instead, for a runner that substitutes the placeholder before
+ * the shell sees it: the quotes keep a space there too, though only the expanded
+ * form also keeps a `$`, a quote or a backslash in the root.
+ */
+describe("the plugin's hook commands survive a plugin root with a space", () => {
+  const repoRoot = join(import.meta.dirname, '..', '..', '..');
+  const placeholder = '${CLAUDE_PLUGIN_ROOT}';
+  let scratch = '';
+  let pluginRoot = '';
+  afterAll(() => {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  });
+  beforeAll(() => {
+    scratch = mkdtempSync(join(tmpdir(), 'zm hook root '));
+    pluginRoot = join(scratch, 'plugin root');
+    mkdirSync(join(pluginRoot, 'bin'), { recursive: true });
+    const stub = join(pluginRoot, 'bin', WATCHER_BIN_NAME);
+    // The argument count goes first, so a split or a merged argument shows.
+    writeFileSync(
+      stub,
+      '#!/bin/sh\nprintf \'%s %s\\n\' "$#" "$*" >> "$ZM_STUB_LOG"\n'
+    );
+    chmodSync(stub, 0o755);
+  });
+
+  const raw = JSON.parse(
+    readFileSync(
+      join(repoRoot, 'plugins', 'zero-memory-claude', 'hooks', 'hooks.json'),
+      'utf8'
+    )
+  ) as { hooks: Record<string, { hooks?: { command?: string }[] }[]> };
+  const commands = Object.values(raw.hooks)
+    .flatMap((groups) => groups.flatMap((group) => group.hooks ?? []))
+    .map((hook) => hook.command ?? '')
+    .filter((command) => command.includes(placeholder));
+  const declared = hookManifest('plugin')
+    .map((entry) => `${entry.command.split(' ').length} ${entry.command}`)
+    .sort();
+
+  it.each([
+    ['expanded by the shell from the environment', false],
+    ['written into the command text', true],
+  ])('reaches the binary with the root %s', (_how, substituted) => {
+    expect(commands, 'the manifest calls the bundled binary').not.toEqual([]);
+    const log = join(scratch, `calls-${String(substituted)}.log`);
+    for (const command of commands) {
+      const run = spawnSync(
+        'bash',
+        [
+          '-c',
+          substituted ? command.replaceAll(placeholder, pluginRoot) : command,
+        ],
+        {
+          encoding: 'utf8',
+          // A bare environment: the hook must not depend on the caller's PATH.
+          env: {
+            PATH: '/usr/bin:/bin',
+            ZM_STUB_LOG: log,
+            ...(substituted ? {} : { CLAUDE_PLUGIN_ROOT: pluginRoot }),
+          },
+        }
+      );
+      expect(run.status, `${command}: ${run.stderr}`).toBe(0);
+    }
+    const called = readFileSync(log, 'utf8').trim().split('\n').sort();
+    expect(called).toEqual(declared);
   });
 });
 
