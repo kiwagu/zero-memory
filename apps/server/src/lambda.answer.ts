@@ -29,7 +29,8 @@ export const remainingBudget = (deadline: number): number =>
  * the deadline: past it, the answer goes out without them, and says so.
  *
  * The side writes are drained whether or not the answer could be posted, so a
- * failed post never freezes the instance on a hand-off still in flight.
+ * failed post does not freeze the instance on a hand-off still in flight while
+ * the invocation has time left.
  */
 export const answerInvocation = async (
   answer: () => Promise<unknown>,

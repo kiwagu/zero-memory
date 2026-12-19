@@ -97,14 +97,23 @@ describe('answerInvocation', () => {
   it('answers at the deadline when a write a later request reads never lands, and says so', async () => {
     const logger = spyLogger();
     const session = heldWrite(logger, { beforeAnswer: true });
-    const answer = vi.fn(async () => undefined);
-    const deadline = Date.now() + 700;
+    const startedAt = Date.now();
+    const deadline = startedAt + 700;
+    let answeredAt = 0;
 
-    await answerInvocation(answer, deadline, logger);
+    await answerInvocation(
+      async () => {
+        answeredAt = Date.now();
+      },
+      deadline,
+      logger
+    );
     const returnedAt = Date.now();
     session.release();
 
-    expect(answer).toHaveBeenCalledTimes(1);
+    // It waited for the write (the budget is 200 ms: the deadline less the
+    // reserve kept for asking for the next invocation), then answered anyway.
+    expect(answeredAt - startedAt).toBeGreaterThanOrEqual(150);
     expect(returnedAt).toBeLessThan(deadline);
     expect(logger.warn).toHaveBeenCalledWith(
       'writes a later request reads still pending at the answer',
