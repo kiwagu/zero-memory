@@ -2361,6 +2361,7 @@ export type Database = {
         Args: { p_user_id: string };
         Returns: string;
       };
+      audit_log_prune: { Args: { p_keep_days: number }; Returns: number };
       board_continuation: { Args: { p_scope?: string }; Returns: Json };
       board_list: {
         Args: {
@@ -2577,6 +2578,7 @@ export type Database = {
         };
         Returns: Json;
       };
+      dashboard_lifetime: { Args: never; Returns: Json };
       dashboard_metrics: { Args: { p_days?: number }; Returns: Json };
       dashboard_metrics_series: { Args: { p_days?: number }; Returns: Json };
       dashboard_roi: { Args: never; Returns: Json };
@@ -3035,6 +3037,10 @@ export type Database = {
         }[];
       };
       usage_daily_rollup: { Args: { p_days?: number }; Returns: number };
+      usage_events_drop_expired_partitions: {
+        Args: { p_keep_days: number };
+        Returns: number;
+      };
       usage_events_ensure_partitions: {
         Args: { p_months_ahead?: number };
         Returns: number;
