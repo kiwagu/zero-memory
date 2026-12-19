@@ -141,6 +141,16 @@ const buildLogger = (name: string, bindings: LogContext): Logger => ({
 export const createLogger = (name: string, bindings: LogContext = {}): Logger =>
   buildLogger(name, bindings);
 
+export interface DetachedOptions {
+  /**
+   * A later request reads what this writes, and on a serverless runtime that
+   * request may run on another instance. The answer then must not go out
+   * before the write lands: a runtime that answers before it drains waits for
+   * these first ({@link drainBeforeAnswer}).
+   */
+  beforeAnswer?: boolean;
+}
+
 /**
  * Starts `task` without awaiting it, for side writes (metering, auditing) that
  * must never break — or even slow — the operation they record. A failure is
@@ -153,7 +163,8 @@ export const runDetached = (
   task: () => unknown,
   logger: Logger,
   message: string,
-  context: LogContext = {}
+  context: LogContext = {},
+  options: DetachedOptions = {}
 ): void => {
   const pending: Promise<void> = Promise.resolve()
     .then(task)
@@ -168,33 +179,33 @@ export const runDetached = (
     )
     .finally(() => {
       detached.delete(pending);
+      beforeAnswer.delete(pending);
     });
   detached.add(pending);
+  if (options.beforeAnswer) {
+    beforeAnswer.add(pending);
+  }
 };
 
 /** Side writes started by {@link runDetached} that have not settled yet. */
 const detached = new Set<Promise<void>>();
 
-/**
- * Waits for every side write {@link runDetached} has started, up to
- * `timeoutMs`, and returns how many were still pending when it gave up.
- *
- * A long-lived process never needs this. A runtime that freezes the process
- * the moment a response is handed back (a serverless function) does: a write
- * still in flight at that moment resumes only on the next invocation, or
- * never, when the instance is recycled first. Such a runtime drains before it
- * hands the response over. Writes started while draining are awaited too.
- */
-export const drainDetached = async (timeoutMs: number): Promise<number> => {
+/** The ones among them that a later request reads. */
+const beforeAnswer = new Set<Promise<void>>();
+
+const drain = async (
+  writes: Set<Promise<void>>,
+  timeoutMs: number
+): Promise<number> => {
   const deadline = Date.now() + timeoutMs;
-  while (detached.size > 0) {
+  while (writes.size > 0) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      return detached.size;
+      return writes.size;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      Promise.allSettled([...detached]),
+      Promise.allSettled([...writes]),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, remaining);
       }),
@@ -203,6 +214,28 @@ export const drainDetached = async (timeoutMs: number): Promise<number> => {
   }
   return 0;
 };
+
+/**
+ * Waits for every side write {@link runDetached} has started, up to
+ * `timeoutMs`, and returns how many were still pending when it gave up.
+ *
+ * A long-lived process never needs this. A runtime that freezes the process
+ * once it has finished an invocation (a serverless function) does: a write
+ * still in flight at that moment resumes only on the next invocation, or
+ * never, when the instance is recycled first. Such a runtime drains before it
+ * hands the instance back. Writes started while draining are awaited too.
+ */
+export const drainDetached = (timeoutMs: number): Promise<number> =>
+  drain(detached, timeoutMs);
+
+/**
+ * Waits, up to `timeoutMs`, only for the side writes started with
+ * `beforeAnswer` — the ones a later request reads — and returns how many were
+ * still pending when it gave up. A runtime that answers before it drains calls
+ * this before the answer goes out, and {@link drainDetached} after.
+ */
+export const drainBeforeAnswer = (timeoutMs: number): Promise<number> =>
+  drain(beforeAnswer, timeoutMs);
 
 /** Work that outlives a request, described as data. */
 export interface BackgroundTask {

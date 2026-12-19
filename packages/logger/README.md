@@ -15,16 +15,22 @@ app for one-line-per-entry JSON logs.
   a correlation id from an `AsyncLocalStorage`) merged into every entry; keeps
   this package a leaf while logs still carry request context. Explicit bindings
   win on key collision.
-- `runDetached(task, logger, message, context?)` — starts a side write without
-  awaiting it; a rejection or a synchronous throw is logged at warn (with the
-  context and the error message) and dropped, never thrown into the caller.
+- `runDetached(task, logger, message, context?, options?)` — starts a side
+  write without awaiting it; a rejection or a synchronous throw is logged at
+  warn (with the context and the error message) and dropped, never thrown into
+  the caller. `{ beforeAnswer: true }` marks a write a later request reads
+  (the MCP session record), which the answer waits for, up to the
+  invocation's deadline.
   `recordUsage` (`@workspace/usage`) and `recordAudit` (`@workspace/audit`)
   are thin wrappers over it; its fire-and-forget contract is tested here, once
   (`src/run-detached.spec.ts`).
 - `drainDetached(timeoutMs)` — waits for every write `runDetached` started,
   up to the timeout, and returns how many were still pending. Only a runtime
-  that freezes the process once a response is out (a serverless function)
-  needs it; it drains before handing the response over.
+  that freezes the process after an invocation (a serverless function) needs
+  it; it drains before handing the instance back.
+- `drainBeforeAnswer(timeoutMs)` — the same, for the `beforeAnswer` writes
+  alone: such a runtime calls it before posting the answer, and
+  `drainDetached` after, so the client never waits for metering or auditing.
 - `runInBackground(task, work, logger, message, context?)` — starts work that
   outlives the request (a model-backed check of a new memory, a full hygiene
   scan). `work` runs here, detached, unless a runtime installed a dispatcher

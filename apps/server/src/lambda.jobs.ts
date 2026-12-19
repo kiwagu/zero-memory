@@ -182,10 +182,10 @@ const underClaim = async (
 /**
  * Hands work the server starts in the background (`runInBackground`) to the
  * jobs function as an asynchronous invocation. A function behind the edge
- * freezes as soon as it answers, so work left running there stalls, and is
- * lost when the instance goes; the jobs function runs it to the end instead,
- * one run at a time, with Lambda queueing the rest. The task's kind is the
- * job's name.
+ * freezes once it asks for its next invocation, moments after it answers, so
+ * work left running there stalls, and is lost when the instance goes; the
+ * jobs function runs it to the end instead, one run at a time, with Lambda
+ * queueing the rest. The task's kind is the job's name.
  */
 export const jobsFunctionDispatcher =
   (
