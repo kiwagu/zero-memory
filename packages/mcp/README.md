@@ -25,11 +25,41 @@ app host connects the returned server to a transport.
     There is deliberately no account-deletion tool: an agent acts as the
     person, so erasing the account is left to the person in the dashboard.
     Read-tool results carry a reinforcement footer; `build_context` additionally
-    renders applicable standing rules and active open loops.
+    renders applicable standing rules and active open loops. Each rule is
+    rendered at the level the rule gate chose (`rules-footer.ts`): whole, or
+    by headline marked `[gate]` (with its `applies_when`) or `[headline]` and
+    followed by its rule id, with a closing line pointing at `zm://rules/<id>`.
 - `McpServerDeps` — `commandBus`, `queryBus`, `runInToolContext` (wraps every
   tool call in an authenticated execution context), optional `sessionScope`
   and metering hooks (including `onWriteRefused`, fired with the stable reason
-  code when a write named no usable target), and optional `workClaims`.
+  code when a write named no usable target), and optional `workClaims`. The
+  optional resource reads register only when supplied: `readPromotedRules`
+  serves `zm://rules`, and `readPromotedRule` serves one rule in full at
+  `zm://rules/{id}`, each such read metered through `onResourceRead` as a
+  `resource:rule` row with the rule id and whether it was found.
+- Results that fit the client (`result-budget.ts`): `recall`,
+  `build_context`, `board`, `list_conflicts` and `entities` hold their result
+  to a character budget (30,000 unless the agent reported its client's limit
+  with `max_chars`). `fitResult` runs each tool's ordered steps (shorten memory
+  text past the top hits, drop rows from a list tail down to a floor) only
+  while the result is still too large; the result carries `fit` and a footer
+  note naming what was cut and how to page for it, or saying plainly that it
+  could not fit. Nothing is cut without a way back: a card read delivers its
+  text and attachments in parts (`body_next` / `refs_next`), and a briefing's
+  last steps show standing rules by headline with the id of their
+  `zm://rules/<id>` read, unpinned before pinned. Every other tool's result is measured on its
+  way out and reported (never cut) when it passes the budget. The optional
+  `resultBudget` dep keeps a reported limit for the rest of the session, and
+  `onResultFit` meters each fit, sizes and counts only.
+- Open output schemas (`output-schema.ts`): every tool's published
+  `outputSchema` leaves its objects open to keys they do not list, at any
+  depth, where the SDK would close each one with `additionalProperties: false`.
+  A client checks `structuredContent` against the tool list it fetched when it
+  connected, and a session outlives a deploy, so a closed object turned every
+  output key added later into a refused call until the client reconnected.
+  The server's own output check is unchanged: its zod objects already accept
+  keys they do not list. Its spec reproduces a client holding the previous
+  build's list.
 - `IWorkClaims` / `InProcessWorkClaims` / `workClaimKey` — one queued or
   running background scan or benchmark per owner. The default holds the
   claims in this process; a deployment whose background work runs on a worker

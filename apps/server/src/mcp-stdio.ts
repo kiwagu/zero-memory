@@ -29,6 +29,7 @@ import {
   createUserClient,
   listPromotedUserRules,
   fetchUserEntityId,
+  readPromotedRuleById,
   SupabaseSessionManager,
 } from '@workspace/persistence';
 import { USAGE_RECORDER, type IUsageRecorder } from '@workspace/usage';
@@ -38,8 +39,10 @@ import {
   recordChallengeMisled,
   recordInBandRecallUsed,
   recordRememberResult,
+  recordResourceRead,
   recordToolError,
   recordToolInvocation,
+  recordResultFit,
   recordToolResult,
 } from './metering.js';
 import { register } from './registry/index.js';
@@ -73,6 +76,7 @@ const main = async (): Promise<void> => {
 
   /** Session default scope: cwd-derived, replaced by the roots handshake. */
   let defaultScope: string | undefined;
+  let resultBudget: number | undefined;
 
   // One stdio process serves exactly one client for its whole lifetime, so a
   // single session id minted at startup groups every tool call it meters —
@@ -130,6 +134,9 @@ const main = async (): Promise<void> => {
     instructionRules,
     // Live rules read for the zm://rules resource (same credential).
     readPromotedRules: () => listPromotedUserRules(authed.accessToken),
+    // One rule in full for zm://rules/{id}, and the read's own usage row.
+    readPromotedRule: (id) => readPromotedRuleById(authed.accessToken, id),
+    onResourceRead: (metering) => recordResourceRead(usageRecorder, metering),
     runInToolContext: runAsUser,
     // Single dispatcher-level metering point for every tool call (mirrors the
     // HTTP transport). Fire-and-forget.
@@ -153,6 +160,14 @@ const main = async (): Promise<void> => {
       },
       currentProjectScope: () => defaultScope,
     },
+    // One stdio process is one session: a reported limit lives here.
+    resultBudget: {
+      current: () => resultBudget,
+      report: (chars) => {
+        resultBudget = chars;
+      },
+    },
+    onResultFit: (metering) => recordResultFit(usageRecorder, metering),
   });
 
   await server.connect(new StdioServerTransport());

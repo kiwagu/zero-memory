@@ -2,6 +2,10 @@
 
 import { revalidatePath } from 'next/cache';
 
+// The decorator-free subpath: the package root would load the DI container.
+import { guardTextFields } from '@workspace/memory/content-guard';
+
+import { promoteRuleViaServer } from './mcp';
 import { createServerSupabaseClient } from './supabase/server';
 import { currentUserEntityId } from './user';
 
@@ -117,9 +121,11 @@ export async function resolveRuleCandidate(
 
 /**
  * Promote one of the owner's OWN memories straight into a promoted rule from
- * the /memory dashboard. The web tier is LLM-free and cannot INSERT
- * rule_candidates under RLS, so this goes through the SECURITY DEFINER
- * `promote_memory_to_rule` RPC (ownership gated by owns_memory server-side).
+ * the /memory dashboard. The web tier is LLM-free, so a memory that fits a
+ * rule's text goes through the server's `promote_rule`, which also drafts the
+ * rule's applies_when with the model key it holds. A longer memory goes
+ * through the SECURITY DEFINER `promote_memory_to_rule` RPC as before, and its
+ * condition is written on /rules. Ownership is checked server-side either way.
  *
  * Addressing mirrors the /rules promote default: a project-scoped memory is
  * addressed to its own project layer; a personal-scope memory becomes a
@@ -140,10 +146,10 @@ export async function promoteMemoryToRule(
   }
 
   // Read the anchor scope to pick the default addressing. RLS already scopes
-  // this to a memory the caller can see; the RPC re-checks ownership.
+  // this to a memory the caller can see; the server re-checks ownership.
   const { data: memory, error: readError } = await supabase
     .from('memories')
-    .select('scope')
+    .select('scope, content')
     .eq('id', memoryId)
     .maybeSingle();
   if (readError) {
@@ -157,16 +163,17 @@ export async function promoteMemoryToRule(
   const isPersonal = scope === 'user' || scope.startsWith('user.');
   const appliesScope = isPersonal ? null : scope;
 
-  const { error } = await supabase.rpc('promote_memory_to_rule', {
-    p_memory_id: memoryId,
-    p_applies_scope: appliesScope,
-    p_force: force,
+  const failure = await promoteOnServer(supabase, {
+    memory_id: memoryId,
+    rule_text: String(memory.content).trim(),
+    ...(appliesScope ? { applies_scope: appliesScope } : {}),
+    ...(force ? { force: true } : {}),
   });
-  if (error) {
-    // The RPC refuses to revive a deliberately dismissed candidacy without an
-    // explicit override; flag it so the UI can offer "promote anyway".
-    const dismissed = error.message.includes('dismissed as a rule');
-    return { ok: false, error: error.message, dismissed };
+  if (failure !== null) {
+    // A deliberately dismissed candidacy is refused without an explicit
+    // override; flag it so the UI can offer "promote anyway".
+    const dismissed = failure.includes('dismissed as a rule');
+    return { ok: false, error: failure, dismissed };
   }
 
   revalidatePath('/rules');
@@ -174,17 +181,60 @@ export async function promoteMemoryToRule(
   return { ok: true };
 }
 
+/** The longest rule text the server's `promote_rule` takes. */
+const RULE_TEXT_MAX = 2000;
+
 /**
- * Toggle the delivery pin of a PROMOTED rule (either layer). A pinned rule is
- * exempt from the delivery cap and the delivery TTL and leads the briefing's
- * rules[] — the owner's guarantee that it reaches the session at all, which
- * matters once there are more rules than any channel can carry. Owner-only
- * via RLS; the status guard keeps the flag meaningful (a pending draft is not
- * delivered anywhere yet).
+ * One promotion, as the message of its failure or null. A text the tool takes
+ * goes to the server; one too long for a rule's text keeps the RPC.
  */
-export async function setRulePinned(
+async function promoteOnServer(
+  supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>,
+  input: {
+    memory_id: string;
+    rule_text: string;
+    applies_scope?: string;
+    force?: boolean;
+  }
+): Promise<string | null> {
+  if (input.rule_text.length > 0 && input.rule_text.length <= RULE_TEXT_MAX) {
+    const accessToken = (await supabase.auth.getSession()).data.session
+      ?.access_token;
+    if (!accessToken) {
+      return 'Not signed in.';
+    }
+    try {
+      await promoteRuleViaServer(accessToken, input);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+  const { error } = await supabase.rpc('promote_memory_to_rule', {
+    p_memory_id: input.memory_id,
+    p_applies_scope: input.applies_scope ?? null,
+    p_force: input.force ?? false,
+  });
+  return error ? error.message : null;
+}
+
+/** The database bounds applies_when to this many characters. */
+const APPLIES_WHEN_MAX = 400;
+
+/** A guard's name as its refusal reason prints it; the database checks the same. */
+const GUARD_NAME_PATTERN = /^[a-z][a-z0-9_-]{1,63}$/;
+
+/**
+ * Update one field of a PROMOTED rule as the signed-in user: row-level
+ * security keeps it to their own rules, and the status guard keeps it to
+ * rules that are delivered.
+ */
+async function updatePromotedRule(
   candidateId: string,
-  pinned: boolean
+  patch:
+    | { pinned: boolean }
+    | { applies_when: string | null }
+    | { enforced_by: string | null }
 ): Promise<ActionResult> {
   const supabase = await createServerSupabaseClient();
   const userId = await currentUserEntityId(supabase);
@@ -194,7 +244,7 @@ export async function setRulePinned(
 
   const { data, error } = await supabase
     .from('rule_candidates')
-    .update({ pinned })
+    .update(patch)
     .eq('id', candidateId)
     .eq('status', 'promoted')
     .select('id');
@@ -210,6 +260,74 @@ export async function setRulePinned(
 
   revalidatePath('/rules');
   return { ok: true };
+}
+
+/**
+ * Toggle the delivery pin of a PROMOTED rule (either layer). A pinned rule is
+ * exempt from the delivery cap and the delivery TTL and leads the briefing's
+ * rules[]: your pinned rules always reach the session, and always in full,
+ * which matters once there are more rules than any channel can carry. Only
+ * the rule's own account can change it (RLS); the status guard keeps the flag
+ * meaningful (a pending draft is not delivered anywhere yet).
+ */
+export async function setRulePinned(
+  candidateId: string,
+  pinned: boolean
+): Promise<ActionResult> {
+  return updatePromotedRule(candidateId, { pinned });
+}
+
+/**
+ * Say when a promoted rule applies: one to three lines of observable task
+ * features the delivery judge tests the task against. Empty clears it, and
+ * the judge then reads the whole rule text. The line is delivered into
+ * sessions and sent to the judge's provider, so it is held to the same secret
+ * guard as `promote_rule`'s `applies_when`.
+ */
+export async function setRuleAppliesWhen(
+  candidateId: string,
+  appliesWhen: string | null
+): Promise<ActionResult> {
+  const value = appliesWhen?.trim() || null;
+  if (value !== null && value.length > APPLIES_WHEN_MAX) {
+    return {
+      ok: false,
+      error: `Keep it to ${APPLIES_WHEN_MAX} characters.`,
+    };
+  }
+  const secret = guardTextFields([{ path: 'applies_when', text: value }]);
+  if (secret) {
+    // The server's refusal, word for word: the contracts package that holds
+    // it does not bundle into the dashboard.
+    return {
+      ok: false,
+      error:
+        `secret_content_rejected: ${secret.field} contains what looks like a ` +
+        `secret (${secret.detector}, "${secret.sample}"). Nothing written to the ` +
+        'memory server may hold a secret or credential — rephrase it without the ' +
+        'secret value.',
+    };
+  }
+  return updatePromotedRule(candidateId, { applies_when: value });
+}
+
+/**
+ * Name the client-side guard that enforces a promoted rule, so the guard's
+ * refusals can be joined to the rule. Empty clears it.
+ */
+export async function setRuleEnforcedBy(
+  candidateId: string,
+  enforcedBy: string | null
+): Promise<ActionResult> {
+  const value = enforcedBy?.trim() || null;
+  if (value !== null && !GUARD_NAME_PATTERN.test(value)) {
+    return {
+      ok: false,
+      error:
+        'A guard name is lowercase letters, digits, "_" or "-", starting with a letter (2-64 characters).',
+    };
+  }
+  return updatePromotedRule(candidateId, { enforced_by: value });
 }
 
 /** A revoke reason cannot be empty and is bounded (it is owner free-text). */

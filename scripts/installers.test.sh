@@ -31,14 +31,14 @@ backups_in() { find "$1" -type f 2>/dev/null | wc -l | tr -d ' '; }
 BUNDLE="$T/bundle"
 STUBS="$T/stubs"
 mkdir -p "$BUNDLE/plugins" "$BUNDLE/.claude-plugin" "$STUBS"
-for f in deploy-zm-codex.sh deploy-zm-cursor.sh deploy-zm-claude.sh; do
+for f in deploy-zm-codex.sh deploy-zm-cursor.sh deploy-zm-claude.sh deploy-zm-hermes.sh; do
   cp "$REPO/scripts/plugin-bundle/$f" "$BUNDLE/$f"
 done
 for f in zm-server-url.sh zm-user-files.sh zm-platform.sh wire-hooks.sh; do
   cp "$REPO/scripts/$f" "$BUNDLE/$f"
 done
 cp -r "$REPO/plugins/zero-memory-codex" "$REPO/plugins/zero-memory-cursor" \
-  "$REPO/plugins/zero-memory-claude" "$BUNDLE/plugins/"
+  "$REPO/plugins/zero-memory-claude" "$REPO/plugins/zero-memory-hermes" "$BUNDLE/plugins/"
 cp "$REPO/.claude-plugin/marketplace.json" "$BUNDLE/.claude-plugin/"
 
 # The watcher stub answers what the installers ask it: the hook declaration
@@ -74,8 +74,19 @@ if [ "$1 $2" = "mcp get" ]; then
 fi
 exit 0
 SH
+# The hermes stub logs the profile each call runs in. Like the real CLI, any
+# command seeds that profile: it is how an install into the wrong directory
+# leaves a whole profile skeleton behind.
+cat > "$STUBS/hermes" <<'SH'
+#!/bin/sh
+echo "HERMES_HOME=$HERMES_HOME hermes $*" >> "$STUB_LOG"
+mkdir -p "$HERMES_HOME/logs"
+[ -f "$HERMES_HOME/config.yaml" ] || : > "$HERMES_HOME/config.yaml"
+[ "$1 $2" = "config get" ] && exit 1
+exit 0
+SH
 printf '#!/bin/sh\nexit 0\n' > "$STUBS/curl"
-chmod +x "$STUBS/codex" "$STUBS/claude" "$STUBS/curl"
+chmod +x "$STUBS/codex" "$STUBS/claude" "$STUBS/hermes" "$STUBS/curl"
 
 # run <home> <installer> [args...] — the installer in a clean environment.
 run() {
@@ -84,6 +95,38 @@ run() {
     ZM_SERVER_URL="$URL" ZM_BACKUP_DIR="$home.backups" \
     STUB_LOG="$home.calls" STUB_MCP_URL="${STUB_MCP_URL:-}" \
     bash "$BUNDLE/$@" > "$home.out" 2>&1
+}
+
+# run_hermes <home> <HERMES_HOME> <HERMES_PROFILE, may be empty> [VAR=value...]
+# — the Hermes installer, with a Hermes home that lives inside the scratch home.
+run_hermes() {
+  local home="$1" hermes_home="$2" profile="$3"; shift 3
+  env -i HOME="$home" PATH="$STUBS:/usr/bin:/bin" TERM=dumb \
+    ZM_SERVER_URL="$URL" ZM_BACKUP_DIR="$home.backups" STUB_LOG="$home.calls" \
+    HERMES_HOME="$hermes_home" HERMES_PROFILE="$profile" "$@" \
+    bash "$BUNDLE/deploy-zm-hermes.sh" > "$home.out" 2>&1
+  local rc=$?
+  echo "$rc" > "$home.rc"
+  return "$rc"
+}
+# a Hermes profile directory, as Hermes leaves it
+mk_profile() { mkdir -p "$1/plugins"; printf 'model: x\n' > "$1/config.yaml"; }
+# installed_into <home> <profile dir> — the run succeeded and the plugin landed there
+installed_into() { test "$(cat "$1.rc")" = 0 && test -f "$2/plugins/zero-memory/plugin.yaml"; }
+# refused <home> <diagnostic> — the run failed with that message, before
+# installing anything or calling hermes
+refused() {
+  local rc found
+  rc="$(cat "$1.rc" 2>/dev/null)" || return 1
+  [ -n "$rc" ] && [ "$rc" != 0 ] || return 1
+  [ ! -s "$1.calls" ] || return 1
+  found="$(find "$1" -type d -path '*/plugins/zero-memory' -print -quit)" || return 1
+  [ -z "$found" ] || return 1
+  grep -qF -- "$2" "$1.out"
+}
+# calls_only_in <calls log> <profile dir> — every hermes call ran in that profile
+calls_only_in() {
+  awk -v p="HERMES_HOME=$2 hermes " 'index($0, p) != 1 { bad = 1 } END { exit bad || NR == 0 }' "$1"
 }
 
 # =============================================================================
@@ -253,6 +296,159 @@ rm -rf "$H.backups"
 run "$H" deploy-zm-claude.sh --rules-file="$T/rules.md"
 check "claude: re-materializing the same rules backs nothing up" test "$(backups_in "$H.backups")" = 0
 check "claude: the block is replaced, not stacked" test "$(grep -c 'Rule one.' "$H/.claude/CLAUDE.md")" = 1
+
+# =============================================================================
+# Hermes: which profile it installs into
+# =============================================================================
+# The Hermes home is itself the profile Hermes calls `default`; named profiles
+# live under profiles/, beside the hidden profiles/.deleted that holds the
+# tombstones of removed ones. A directory there is a profile only when Hermes
+# counts it as one: a valid name, a file that marks a profile, no tombstone.
+H="$T/hermes-tomb"; R="$H/.hermes"
+mk_profile "$R"; mkdir -p "$R/profiles/.deleted"; printf 'deleted\n' > "$R/profiles/.deleted/coder"
+ls -A "$R/profiles/.deleted" > "$T/tomb.before"
+run_hermes "$H" "$R" ""
+check "hermes: a tombstone dir alone under profiles/ installs into the home" installed_into "$H" "$R"
+check "hermes: ...every hermes call runs in the home" calls_only_in "$H.calls" "$R"
+check "hermes: ...nothing is seeded in the tombstone dir" \
+  bash -c 'ls -A "$1" | cmp -s - "$2"' _ "$R/profiles/.deleted" "$T/tomb.before"
+check "hermes: ...and the profile is reported as default" grep -q 'Hermes profile: default ' "$H.out"
+
+H="$T/hermes-default"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/me-coder"
+run_hermes "$H" "$R" default
+check "hermes: HERMES_PROFILE=default installs into the home" installed_into "$H" "$R"
+check "hermes: ...every hermes call runs in the home" calls_only_in "$H.calls" "$R"
+check "hermes: ...and the named profile is left alone" test ! -e "$R/profiles/me-coder/plugins/zero-memory"
+
+H="$T/hermes-home"; R="$H/.hermes"
+mk_profile "$R"
+run_hermes "$H" "$R" default
+check "hermes: HERMES_PROFILE=default is the home when it has no profiles/" installed_into "$H" "$R"
+
+H="$T/hermes-one"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/me-coder"; mkdir -p "$R/profiles/.deleted"
+run_hermes "$H" "$R" ""
+check "hermes: the one named profile beside a tombstone dir is picked" installed_into "$H" "$R/profiles/me-coder"
+check "hermes: ...every hermes call runs in it" calls_only_in "$H.calls" "$R/profiles/me-coder"
+
+H="$T/hermes-skip"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/coder"; mkdir -p "$R/profiles/.deleted"
+printf 'deleted\n' > "$R/profiles/.deleted/coder"
+mkdir -p "$R/profiles/shell/logs"; mk_profile "$R/profiles/Bad_Name"
+run_hermes "$H" "$R" ""
+check "hermes: removed, unmarked and misnamed dirs are not counted" installed_into "$H" "$R"
+check "hermes: ...every hermes call runs in the home" calls_only_in "$H.calls" "$R"
+
+H="$T/hermes-many"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/a"; mk_profile "$R/profiles/b"; mkdir -p "$R/profiles/.deleted"
+run_hermes "$H" "$R" ""
+check "hermes: several named profiles and none chosen is refused" refused "$H" "2 Hermes profiles found"
+check "hermes: ...the listing names them, not the tombstone dir" \
+  bash -c 'grep -qx "  a" "$1" && grep -qx "  b" "$1" && ! grep -q "\.deleted" "$1"' _ "$H.out"
+
+H="$T/hermes-named"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/a"; mk_profile "$R/profiles/b"
+run_hermes "$H" "$R" b
+check "hermes: a chosen named profile is the one installed into" installed_into "$H" "$R/profiles/b"
+check "hermes: ...every hermes call runs in it" calls_only_in "$H.calls" "$R/profiles/b"
+
+H="$T/hermes-removed"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/coder"; mkdir -p "$R/profiles/.deleted"
+printf 'deleted\n' > "$R/profiles/.deleted/coder"
+run_hermes "$H" "$R" coder
+check "hermes: a removed profile chosen by name is refused" refused "$H" "was removed"
+
+H="$T/hermes-hidden"; R="$H/.hermes"
+mk_profile "$R"; mkdir -p "$R/profiles/.deleted"
+run_hermes "$H" "$R" .deleted
+check "hermes: a hidden dir chosen as the profile is refused" refused "$H" "is not a Hermes profile name"
+check "hermes: ...and nothing is seeded in it" test -z "$(ls -A "$R/profiles/.deleted")"
+
+H="$T/hermes-tomb-home"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/.deleted"
+run_hermes "$H" "$R/profiles/.deleted" ""
+check "hermes: HERMES_HOME naming the tombstone dir is refused" refused "$H" "is not a Hermes profile name"
+
+H="$T/hermes-removed-home"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/coder"; mkdir -p "$R/profiles/.deleted"
+printf 'deleted\n' > "$R/profiles/.deleted/coder"
+run_hermes "$H" "$R/profiles/coder" ""
+check "hermes: HERMES_HOME naming a removed profile is refused" refused "$H" "was removed"
+
+H="$T/hermes-session"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/me-coder"
+run_hermes "$H" "$R/profiles/me-coder" ""
+check "hermes: HERMES_HOME naming a profile installs into it" installed_into "$H" "$R/profiles/me-coder"
+
+H="$T/hermes-session-default"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/me-coder"
+run_hermes "$H" "$R/profiles/me-coder" default
+check "hermes: HERMES_HOME naming a profile refuses HERMES_PROFILE=default" refused "$H" "but HERMES_PROFILE=default was given"
+
+H="$T/hermes-relative"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/me-coder"
+(cd "$R/profiles/me-coder" && run_hermes "$H" . default)
+check "hermes: HERMES_HOME=. inside a profile refuses HERMES_PROFILE=default" refused "$H" "but HERMES_PROFILE=default was given"
+
+H="$T/hermes-relative2"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/me-coder"
+(cd "$R/profiles/me-coder" && run_hermes "$H" . "")
+check "hermes: HERMES_HOME=. inside a profile installs into it" installed_into "$H" "$R/profiles/me-coder"
+check "hermes: ...every hermes call names it by its full path" calls_only_in "$H.calls" "$R/profiles/me-coder"
+
+H="$T/hermes-removed-nested"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/coder"; mkdir -p "$R/profiles/coder/profiles" "$R/profiles/.deleted"
+printf 'deleted\n' > "$R/profiles/.deleted/coder"
+run_hermes "$H" "$R/profiles/coder" default
+check "hermes: a removed profile holding its own profiles/ is refused" refused "$H" "was removed"
+
+H="$T/hermes-reserved"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/default"
+run_hermes "$H" "$R/profiles/default" ""
+check "hermes: HERMES_HOME naming profiles/default is refused" refused "$H" "reserved for the Hermes home"
+
+H="$T/hermes-env-only"; R="$H/.hermes"
+mk_profile "$R"; mkdir -p "$R/profiles/envonly"; : > "$R/profiles/envonly/.env"
+run_hermes "$H" "$R/profiles/envonly" ""
+check "hermes: HERMES_HOME naming a profile marked only by .env installs into it" \
+  installed_into "$H" "$R/profiles/envonly"
+
+H="$T/hermes-symlink"; R="$H/.hermes"
+mk_profile "$R"; mkdir -p "$R/profiles"; mk_profile "$H/elsewhere/real"
+ln -s "$H/elsewhere/real" "$R/profiles/linked"
+run_hermes "$H" "$R" ""
+check "hermes: a symlinked profile is counted, as Hermes counts it" installed_into "$H" "$R/profiles/linked"
+check "hermes: ...every hermes call runs in it" calls_only_in "$H.calls" "$R/profiles/linked"
+
+if [ "$(id -u)" != 0 ]; then # permissions do not bind root
+  H="$T/hermes-unreadable"; R="$H/.hermes"
+  mk_profile "$R"; mk_profile "$R/profiles/me-coder"; chmod 000 "$R/profiles"
+  run_hermes "$H" "$R" ""
+  chmod 755 "$R/profiles"
+  check "hermes: an unreadable profiles/ is refused, not read as empty" refused "$H" "cannot read"
+fi
+
+H="$T/hermes-dotdot"
+mk_profile "$H/a"; mk_profile "$H/b"; mkdir -p "$H/b/child"; ln -s "$H/b/child" "$H/a/link"
+run_hermes "$H" "$H/a/link/.." ""
+check "hermes: HERMES_HOME=<link>/.. is the directory the filesystem reaches" installed_into "$H" "$H/b"
+check "hermes: ...not the one its spelling collapses to" test ! -e "$H/a/plugins/zero-memory"
+
+H="$T/hermes-noglob"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$R/profiles/me-coder"
+run_hermes "$H" "$R" "" SHELLOPTS=noglob
+check "hermes: an inherited noglob does not hide the one named profile" installed_into "$H" "$R/profiles/me-coder"
+
+H="$T/hermes-profiles-link"; R="$H/.hermes"
+mk_profile "$R"; mk_profile "$H/store/profiles/me-coder"; ln -s "$H/store/profiles" "$R/profiles"
+run_hermes "$H" "$R" ""
+check "hermes: a symlinked profiles/ is read through" installed_into "$H" "$R/profiles/me-coder"
+
+H="$T/hermes-posix-dotdot"
+mkdir -p "$H/a" "$H/b/child"; mk_profile "$H/b/hermes"; ln -s "$H/b/child" "$H/a/link"
+run_hermes "$H" "$H/a/link/../hermes" "" POSIXLY_CORRECT=1
+check "hermes: a logical lookup that fails falls back to the physical path" installed_into "$H" "$H/b/hermes"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

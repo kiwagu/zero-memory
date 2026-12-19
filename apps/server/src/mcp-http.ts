@@ -17,6 +17,7 @@ import {
   fetchSessionAssurance,
   listPromotedUserRules,
   fetchUserEntityId,
+  readPromotedRuleById,
   type SessionAssurance,
 } from '@workspace/persistence';
 import { USAGE_RECORDER, type IUsageRecorder } from '@workspace/usage';
@@ -28,8 +29,10 @@ import {
   recordChallengeMisled,
   recordInBandRecallUsed,
   recordRememberResult,
+  recordResourceRead,
   recordToolError,
   recordToolInvocation,
+  recordResultFit,
   recordToolResult,
 } from './metering.js';
 import { incrementCounter } from './metrics.js';
@@ -158,6 +161,9 @@ export const createMcpHttpRoutes = (options: McpHttpOptions) => {
       // Live rules read for the zm://rules resource — same credential the
       // request carries, so a mid-session promote is visible on the next read.
       readPromotedRules: () => listPromotedUserRules(accessToken),
+      // One rule in full for zm://rules/{id}, and the read's own usage row.
+      readPromotedRule: (id) => readPromotedRuleById(accessToken, id),
+      onResourceRead: (metering) => recordResourceRead(usageRecorder, metering),
       // How an HTTP session learns its project: a caller passes a
       // `project_hint` (the briefing hook sends the repo root), the read
       // tool resolves it, and the resolved scope attaches to the session so
@@ -178,6 +184,24 @@ export const createMcpHttpRoutes = (options: McpHttpOptions) => {
         },
         currentProjectScope: () => session.defaultScope,
       },
+      // A client's reported inline limit lives with its session, like the
+      // project: one report holds for every later request, on any instance.
+      resultBudget: {
+        current: () => session.resultBudget,
+        report: (chars) => {
+          if (session.resultBudget === chars) {
+            return;
+          }
+          session.resultBudget = chars;
+          runDetached(
+            () => sessions.setResultBudget(session.sessionId, chars),
+            logger,
+            'failed to keep the client result budget with the session',
+            { sessionId: session.sessionId }
+          );
+        },
+      },
+      onResultFit: (metering) => recordResultFit(usageRecorder, metering),
       // Refused writes are a caller-contract signal, not a server error:
       // the counter answers whether agents attach on the retry or keep
       // hitting the wall, which is the only way to see if the refusal is

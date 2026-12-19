@@ -35,6 +35,15 @@ When rule=true, write rule_text as the finished artifact:
 - keep code, identifiers, paths, and quoted domain terms verbatim;
 - markdown, at most a few lines; no headings, no preamble.
 
+When rule=true, also write applies_when: one to three short lines naming the
+OBSERVABLE features of a task for which this rule binds — what the task
+description itself shows (which files or systems it touches, what kind of
+work it is), never what will happen later in it. Example: "any task that
+changes files tracked by git, including docs" rather than "when committing".
+Always write applies_when: a rule that binds every task of this owner says so
+as its widest feature, for example "any task in any project".
+applies_when is at most 400 characters.
+
 Neighbouring memories, when provided, are context only — distill the SUBJECT
 memory, not the neighbourhood. Set confidence to your genuine certainty; use
 a low value when unsure, so only clear cases reach the review queue. Keep the

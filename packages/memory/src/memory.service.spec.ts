@@ -2,11 +2,14 @@ import type { IContext } from '@workspace/context';
 import {
   briefingWorkSchema,
   CLIENT_SESSION_SOURCE_KEY,
+  type ContextRule,
   CORE_SCOPE,
-  PERSONAL_SCOPE,
-  THREAD_SOURCE_KEY,
   type EntityId,
   type MemoryId,
+  PERSONAL_SCOPE,
+  ruleCandidateIdSchema,
+  type RuleGateBlock,
+  THREAD_SOURCE_KEY,
   type UserId,
 } from '@workspace/contracts';
 import { Err, None, Some } from 'oxide.ts';
@@ -21,6 +24,7 @@ import type { SupersedeCandidateHit } from './memory-search.service.js';
 import type { IProjectRulesReader } from './project-rules.reader.js';
 import { Provenance } from './provenance.vo.js';
 import type { IRuleFateReader } from './rule-fate.reader.js';
+import { hookTaskStatement, type IRuleGate } from './rule-gate.service.js';
 import { Scope } from './scope.vo.js';
 import type { ISessionThreadRepository } from './session-thread.repository.js';
 import {
@@ -2495,6 +2499,7 @@ describe('MemoryService.buildContext — the work summary', () => {
     read: Awaited<ReturnType<IBriefingWorkReader['forBriefing']>>
   ): IBriefingWorkReader => ({
     forBriefing: vi.fn().mockResolvedValue(read),
+    taskDetail: vi.fn().mockResolvedValue(null),
   });
 
   it('carries the summary and gives up one ranked row for it under a token budget', async () => {
@@ -2589,6 +2594,7 @@ describe('MemoryService.buildContext — the work summary', () => {
   it('still briefs, without a summary, when the board cannot be read', async () => {
     const briefingWork: IBriefingWorkReader = {
       forBriefing: vi.fn().mockRejectedValue(new Error('board down')),
+      taskDetail: vi.fn().mockResolvedValue(null),
     };
     const { service, graphService } = makeService({ briefingWork });
 
@@ -2622,6 +2628,221 @@ describe('MemoryService.buildContext — the work summary', () => {
     });
 
     expect(briefingWork.forBriefing).not.toHaveBeenCalled();
+  });
+});
+
+describe('MemoryService.buildContext — the rule gate', () => {
+  const HINT = '/home/someone/repos/quokka-tool';
+  const rule: ContextRule = {
+    id: ruleCandidateIdSchema.parse('rlc_0000000000000001.0000000000'),
+    text: 'IMPORTER FIRST. Run the importer before touching the parser.',
+    applies_when: 'tasks that touch the importer',
+    pinned: false,
+  };
+  const levelledRule: ContextRule = {
+    id: rule.id,
+    text: 'IMPORTER FIRST',
+    level: 'headline',
+    pinned: false,
+  };
+  const block: RuleGateBlock = {
+    mode: 'live',
+    provider: 'typesafe',
+    model: 'jev-1.14.0',
+    latency_ms: 120,
+    judge_unavailable: false,
+    bands: { hi: 0.6, lo: 0.35 },
+    chars_baseline: rule.text.length,
+    chars_delivered: levelledRule.text.length,
+    levels: { full: 0, gate: 0, headline: 1 },
+    rules: [
+      {
+        id: rule.id!,
+        p: 0.1,
+        level: 'headline',
+        chars: levelledRule.text.length,
+        pinned: false,
+      },
+    ],
+  };
+  const work = briefingWorkSchema.parse({
+    bound_card: {
+      id: 'crd_0000000000000001.0000000000',
+      number: 3,
+      title: 'Teach the importer to read CSV',
+      state: 'active',
+      type: 'story',
+      state_reason: 'the importer blocks the release',
+      refs: 0,
+      updated_at: '2026-09-21T10:00:00Z',
+    },
+    active: 1,
+    waiting: 0,
+    lead: [],
+    open_branches: [
+      {
+        card_id: 'crd_0000000000000001.0000000000',
+        number: 3,
+        state: 'active',
+        repo: 'quokka-tool',
+        branch: 'feature/importer',
+      },
+    ],
+  });
+  const ruled = (
+    gate: IRuleGate,
+    read: Awaited<ReturnType<IBriefingWorkReader['forBriefing']>> = null
+  ) =>
+    makeService({
+      userRules: { listPromoted: vi.fn().mockResolvedValue([rule]) },
+      briefingWork: {
+        forBriefing: vi.fn().mockResolvedValue(read),
+        taskDetail: vi.fn().mockResolvedValue(null),
+      },
+      ruleGate: gate,
+    });
+  const gateReturning = (rules: ContextRule[], out: RuleGateBlock | null) => ({
+    apply: vi.fn().mockResolvedValue({ rules, block: out }),
+  });
+
+  it('delivers the rules the gate levelled and reports the gate', async () => {
+    const ruleGate = gateReturning([levelledRule], block);
+    const { service } = ruled(ruleGate);
+
+    const out = (
+      await service.buildContext({
+        topic: 'release the importer',
+        briefing: true,
+      })
+    ).unwrap();
+
+    expect(out.rules).toEqual([levelledRule]);
+    expect(out.rule_gate).toEqual(block);
+    expect(ruleGate.apply).toHaveBeenCalledWith({
+      rules: [rule],
+      subjectId: USER_ENTITY_ID,
+      task: 'release the importer',
+    });
+  });
+
+  it('judges a hook briefing against its card, never against the topic', async () => {
+    const ruleGate = gateReturning([rule], null);
+    const { service } = ruled(ruleGate, { work, attachedLoopIds: [] });
+
+    const out = (
+      await service.buildContext({
+        topic: 'quokka-tool',
+        project_hint: HINT,
+        briefing: true,
+        max_tokens: 1200,
+      })
+    ).unwrap();
+
+    const [input] = vi.mocked(ruleGate.apply).mock.calls[0]!;
+    expect(input.task).toBe(hookTaskStatement(work));
+    expect(input.task).toContain('Teach the importer to read CSV');
+    expect(out).not.toHaveProperty('rule_gate');
+  });
+
+  it("hands a hook briefing a lazy reader of its card's body and latest steps", async () => {
+    const ruleGate = gateReturning([rule], null);
+    const taskDetail = vi.fn().mockResolvedValue({
+      body: 'Read the header row first.',
+      last: ['started the parser'],
+    });
+    const { service } = makeService({
+      userRules: { listPromoted: vi.fn().mockResolvedValue([rule]) },
+      briefingWork: {
+        forBriefing: vi.fn().mockResolvedValue({ work, attachedLoopIds: [] }),
+        taskDetail,
+      },
+      ruleGate,
+    });
+
+    await service.buildContext({
+      topic: 'quokka-tool',
+      project_hint: HINT,
+      briefing: true,
+      max_tokens: 1200,
+    });
+
+    const [input] = vi.mocked(ruleGate.apply).mock.calls[0]!;
+    expect(taskDetail).not.toHaveBeenCalled();
+    await expect(input.taskDetail?.()).resolves.toBe(
+      'Card: Read the header row first. Latest steps: (1) started the parser'
+    );
+    expect(taskDetail).toHaveBeenCalledWith('crd_0000000000000001.0000000000');
+  });
+
+  it('hands an agent call no card detail: its own topic is the task', async () => {
+    const ruleGate = gateReturning([rule], null);
+    const { service } = ruled(ruleGate, { work, attachedLoopIds: [] });
+
+    await service.buildContext({
+      topic: 'release the importer',
+      project_hint: HINT,
+      briefing: true,
+    });
+
+    const [input] = vi.mocked(ruleGate.apply).mock.calls[0]!;
+    expect(input.task).toBe('release the importer');
+    expect(input.taskDetail).toBeUndefined();
+  });
+
+  it('hands a hook briefing without a card no task, so it is not judged', async () => {
+    const ruleGate = gateReturning([rule], null);
+    const { service } = ruled(ruleGate, null);
+
+    await service.buildContext({
+      topic: 'quokka-tool',
+      project_hint: HINT,
+      briefing: true,
+      max_tokens: 1200,
+    });
+
+    const [input] = vi.mocked(ruleGate.apply).mock.calls[0]!;
+    expect(input.task).toBeNull();
+  });
+
+  it('gives a briefing that asks for judge_rules: false nothing to judge against', async () => {
+    const ruleGate = gateReturning([rule], null);
+    const { service } = ruled(ruleGate, { work, attachedLoopIds: [] });
+
+    // The hook's secondary briefing: same project, same card, judged once
+    // by the primary briefing instead.
+    await service.buildContext({
+      topic: 'quokka-tool',
+      project_hint: HINT,
+      briefing: true,
+      max_tokens: 1200,
+      judge_rules: false,
+    });
+    await service.buildContext({
+      topic: 'release the importer',
+      briefing: true,
+      judge_rules: false,
+    });
+
+    const tasks = vi
+      .mocked(ruleGate.apply)
+      .mock.calls.map(([input]) => input.task);
+    expect(tasks).toEqual([null, null]);
+  });
+
+  it('delivers the rules whole, without their conditions, when the gate itself throws', async () => {
+    const ruleGate: IRuleGate = {
+      apply: vi.fn().mockRejectedValue(new Error('gate down')),
+    };
+    const { service } = ruled(ruleGate);
+
+    const out = (
+      await service.buildContext({ topic: 'anything', briefing: true })
+    ).unwrap();
+
+    expect(out.rules).toStrictEqual([
+      { text: rule.text, pinned: false, id: rule.id },
+    ]);
+    expect(out).not.toHaveProperty('rule_gate');
   });
 });
 

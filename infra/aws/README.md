@@ -23,7 +23,7 @@ server), `zero-memory-web-<stage>` (dashboard and docs) and, optionally,
 | CloudWatch log group, alarms, dashboard         | Function logs kept one week; eight alarms into one SNS topic; one dashboard (see [Alarms](#alarms))                                                                    |
 | Lambda function (jobs)                          | The same image without an edge: runs one timed job per invocation (usage upkeep, translation, hygiene), up to 15 minutes, one run at a time                            |
 | EventBridge Scheduler schedules                 | Each job at its interval, and a warm-up of the server every 5 minutes (see [Timed jobs](#timed-jobs))                                                                  |
-| S3 bucket + backup function                     | A daily logical backup of the database, kept 30 days and the first of each month for a year (see [Backups](#backups))                                                  |
+| S3 bucket + backup function                     | A daily logical backup of the database, kept 30 days (see [Backups](#backups))                                                                                         |
 
 The web stack holds the dashboard and the docs, each as a Lambda function
 from `runtime/web-app.Dockerfile` — the app's own image plus the Lambda Web
@@ -125,6 +125,14 @@ EOT
 AWS_PROFILE=<profile> bun scripts/server-env.put.ts zero-memory/stand/web-env web.env
 ```
 
+The rule delivery judge is off unless the server's secret turns it on:
+`ZM_RULE_GATE_MODE` (`shadow` or `live`), optionally `ZM_RULE_GATE_HI`,
+`ZM_RULE_GATE_LO`, `ZM_JUDGE_PROVIDER`, `ZM_JUDGE_MODEL_TYPESAFE`,
+`ZM_JUDGE_MODEL_SUBQ` and `ZM_JUDGE_TIMEOUT_MS`, and the instance's provider
+keys `ZM_TYPESAFE_API_KEY` and `ZM_SNAPQ_API_KEY`. Put `ZM_JUDGE_PROVIDER` in
+the dashboard's secret too, so its settings page names the same default.
+`infra/prod/.env.example` says what each one does.
+
 The script keeps the keys it does not overwrite, among them the edge header
 value. An instance reads its secret once, when it starts, and keeps what it
 read. `deploy.sh` stamps each secret's current version into its function
@@ -163,14 +171,24 @@ URL and put the secret Supabase generates into the dashboard's secret as
 of SMTP. The SES sandbox delivers only to verified addresses until production
 access is granted.
 
+An SES identity is unique per account and Region, so when two stages share an
+account and a mail domain, only one of them creates it: give the other
+`mailIdentity=existing`, and it sends through the identity that already
+exists (it creates none and prints no DKIM records). A created identity is
+kept when its stack is removed or its mail is turned off, because another
+stage may still send through it; delete it in the SES console once nothing
+does.
+
 ## Deploy from release tags
 
 A second stack runs the same deploy inside the AWS account, from a release
 tag pushed to GitHub: CodePipeline takes the tagged commit through a
-CodeConnections connection, and CodeBuild applies the database migrations and
-runs `scripts/deploy.sh` (`buildspec.yml`). No AWS key leaves AWS; the build's
-role can only assume the CDK bootstrap roles, invoke the stage's function for
-its warm-up, and read its own secrets.
+CodeConnections connection, and CodeBuild takes a backup
+(`scripts/backup.take.sh`, when the stage has backups), applies the database
+migrations and runs `scripts/deploy.sh` (`buildspec.yml`). No AWS key leaves
+AWS; the build's role can only assume the CDK bootstrap roles, invoke the
+stage's functions (the backup, the warm-up), read the stage stack's outputs,
+and read its own secrets.
 
 ```sh
 AWS_PROFILE=<profile> bunx cdk deploy zero-memory-pipeline-stand \
@@ -246,11 +264,15 @@ pause does not wait for it.
 
 Every day at 03:30 UTC, and once after every `deploy.sh`, a function runs the
 container host's own dump script (`infra/prod/scripts/db-dump.sh`, unchanged)
-and stores the artifact and its manifest in the backup bucket under `daily/`;
-the first one of each month is also copied under `monthly/`. Lifecycle rules
-keep 30 days and 12 months. The function may read and write the bucket, never
-delete from it, and the bucket is versioned, so a write over an existing
-backup keeps the old bytes for 30 more days (an expired backup's too).
+and stores the artifact and its manifest in the backup bucket under `daily/`.
+A lifecycle rule expires every object in the bucket 30 days after it is
+written. The function may read and write the bucket, never delete from it,
+and the bucket is versioned, so a write over an existing backup keeps the old
+bytes one more day, as it keeps an expired backup's: a backup is deleted for
+good about 31 days after it is taken (S3 runs lifecycle rules in the
+background, so a little later at times). Earlier releases also copied the
+first backup of each month under `monthly/`; the same rule expires those
+copies.
 
 The `Missing` alarm is evaluated once an hour over the last 26 hours, so it
 clears up to an hour after a backup lands, and fires about a day after the
@@ -266,8 +288,8 @@ AWS_PROFILE=<profile> bun scripts/server-env.put.ts zero-memory/stand/backup-env
 rm backup.env
 ```
 
-Take one now with `aws lambda invoke --function-name <BackupFunctionName>
-out.json`. To restore, download an artifact and its manifest, check them with
+Take one now and wait for it with `bash scripts/backup.take.sh <stage>`; it
+prints the key it stored, and waits first when another backup is running. To restore, download an artifact and its manifest, check them with
 `infra/prod/scripts/db-dump.sh verify <file>`, and load them with
 `infra/prod/scripts/db-restore.sh` as on a container host.
 
@@ -297,7 +319,7 @@ the spend limit in AWS Settings where the account has one).
 ## Check it
 
 ```sh
-curl https://<PublicUrl>/healthz      # 200 and the build version
+curl https://<PublicUrl>/healthz      # 200 and the build: <tag or package version>+<commit>
 curl https://<FunctionUrl>/healthz    # 403: the function answers only the edge
 ```
 
@@ -313,6 +335,13 @@ Point an MCP client at `McpUrl`.
   it.
 - Background writes started by a request (usage metering, audit) finish before
   its response is returned, because Lambda freezes the instance afterwards.
+- A function URL refuses a request whose headers pass about 10 KB (a 413 that
+  names a 6 MB limit), and renames a response's `WWW-Authenticate` to
+  `x-amzn-remapped-www-authenticate`. The edge answers both: its
+  viewer-request function clears the Supabase session cookies once a
+  request's cookies pass 8 KB and sends the browser back to the same address,
+  and a response headers policy on `/mcp*` adds the MCP challenge
+  (`src/edge.function.ts`).
 
 ## Remove
 

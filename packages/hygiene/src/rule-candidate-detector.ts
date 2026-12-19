@@ -3,6 +3,7 @@ import {
   failure,
   secretContentRejectedMessage,
 } from '@workspace/contracts';
+import { NoModelKeyError } from '@workspace/llm';
 import { createLogger } from '@workspace/logger';
 import { guardTextFields } from '@workspace/memory';
 import {
@@ -14,11 +15,17 @@ import {
 import {
   DEFAULT_INCUBATOR_CONFIG,
   mergeScopeSuggestions,
+  readAppliesWhen,
   targetLayerForScope,
   type IncubatorConfig,
   type RuleDistillation,
   type RuleTargetLayer,
 } from './rule-candidate.js';
+import {
+  appliesWhenDrafterFromEnv,
+  type AppliesWhenDraft,
+  type IAppliesWhenDrafter,
+} from './applies-when.drafter.js';
 import {
   RuleDistiller,
   type NeighborSnapshot,
@@ -86,7 +93,8 @@ export class RuleCandidateDetector {
   constructor(
     private readonly client: Client = createServiceRoleClient(),
     private readonly distiller: RuleDistiller = new RuleDistiller(),
-    private readonly config: IncubatorConfig = DEFAULT_INCUBATOR_CONFIG
+    private readonly config: IncubatorConfig = DEFAULT_INCUBATOR_CONFIG,
+    private readonly drafter: IAppliesWhenDrafter = appliesWhenDrafterFromEnv()
   ) {}
 
   /**
@@ -192,20 +200,26 @@ export class RuleCandidateDetector {
     ownerId: string;
     appliesScope?: string;
     ruleText?: string;
+    appliesWhen?: string;
     force?: boolean;
   }): Promise<{
     memory_id: string;
     rule_text: string;
     target_layer: RuleTargetLayer;
     applies_scope: string | null;
+    applies_when: string | null;
     status: 'promoted';
   }> {
-    const { memoryId, ownerId, appliesScope, ruleText, force } = params;
+    const { memoryId, ownerId, appliesScope, ruleText, appliesWhen, force } =
+      params;
 
     // A rule's text is delivered into every session of its layer, so a text
     // the caller supplies is held to the same rule as memory content. A text
     // distilled from the memory needs no check: the memory passed it.
-    const secret = guardTextFields([{ path: 'rule_text', text: ruleText }]);
+    const secret = guardTextFields([
+      { path: 'rule_text', text: ruleText },
+      { path: 'applies_when', text: appliesWhen },
+    ]);
     if (secret) {
       throw new FailureError(
         failure('validation_failed', secretContentRejectedMessage(secret))
@@ -240,7 +254,7 @@ export class RuleCandidateDetector {
 
     const { data: existing } = await this.client
       .from('rule_candidates')
-      .select('status, target_layer, applies_scope')
+      .select('status, target_layer, applies_scope, applies_when')
       .eq('memory_id', memoryId)
       .maybeSingle();
     // Guard the upsert: reviving a DELIBERATELY dismissed candidacy needs an
@@ -269,6 +283,13 @@ export class RuleCandidateDetector {
     // Distill for clean imperative text + scope suggestions unless the caller
     // supplied the text. The verdict never gates the promotion here.
     let text = ruleText?.trim() ?? '';
+    // When the rule binds a task: the caller's condition wins, a fresh
+    // distillation replaces the stored one, and a text-only re-promote keeps
+    // the condition the row already has.
+    let condition =
+      appliesWhen === undefined
+        ? (existing?.applies_when ?? null)
+        : readAppliesWhen(appliesWhen);
     let suggestions: RuleDistillation['scope_suggestions'] = [];
     let confidence: number | null = null;
     let rationale: string | null = null;
@@ -289,6 +310,9 @@ export class RuleCandidateDetector {
       // spends tokens on the owner's behalf, so it must land on their ledger.
       await this.#meterDistill(judgement, ownerId);
       text = judgement.verdict.rule_text.trim();
+      if (appliesWhen === undefined) {
+        condition = readAppliesWhen(judgement.verdict.applies_when);
+      }
       suggestions = judgement.verdict.scope_suggestions ?? [];
       confidence = judgement.verdict.confidence;
       rationale = judgement.verdict.rationale;
@@ -298,6 +322,11 @@ export class RuleCandidateDetector {
     if (!text) {
       text = memory.content.trim();
     }
+    // Every promoted rule carries its condition, pinned or not: a pin is
+    // lifted at will, and the condition is what the rule gate judges the rule
+    // by once it is. Missing here, it is drafted now, while its source is
+    // at hand.
+    condition = await this.#conditionFor(condition, text, ownerId);
 
     const targetLayer: RuleTargetLayer =
       keptAddress?.targetLayer ??
@@ -314,6 +343,7 @@ export class RuleCandidateDetector {
         useful_sessions: 0,
         window_days: 0,
         rule_text: text,
+        applies_when: condition,
         target_layer: targetLayer,
         applies_scope: address,
         suggested_scopes: suggestedScopes,
@@ -353,6 +383,7 @@ export class RuleCandidateDetector {
       rule_text: text,
       target_layer: targetLayer,
       applies_scope: address,
+      applies_when: condition,
       status: 'promoted',
     };
   }
@@ -518,6 +549,11 @@ export class RuleCandidateDetector {
       .from('rule_candidates')
       .update({
         rule_text: judgement.verdict.rule_text,
+        applies_when: await this.#conditionFor(
+          readAppliesWhen(judgement.verdict.applies_when),
+          judgement.verdict.rule_text,
+          row.owner_id
+        ),
         target_layer: targetLayerForScope(row.scope),
         judge_confidence: judgement.verdict.confidence,
         judge_rationale: judgement.verdict.rationale,
@@ -573,6 +609,34 @@ export class RuleCandidateDetector {
     });
   }
 
+  /**
+   * A rule's condition: the one at hand, else one drafted from its text and
+   * metered like the distiller. Only an instance with no model key lets the
+   * rule go through without one: the owner writes it on /rules, and the gate
+   * judges the rule by its text meanwhile. A model that was asked and failed
+   * (output it could not parse, an outage, an allowance used up) fails the
+   * call, as the distiller's own failure does, so a retry can draft it.
+   */
+  async #conditionFor(
+    condition: string | null,
+    ruleText: string,
+    ownerId: string
+  ): Promise<string | null> {
+    if (condition) return condition;
+    let draft: AppliesWhenDraft;
+    try {
+      draft = await this.drafter.draft(ruleText, ownerId);
+    } catch (error) {
+      if (!(error instanceof NoModelKeyError)) throw error;
+      this.#logger.warn(
+        'no model key to draft applies_when; rule kept without'
+      );
+      return null;
+    }
+    await this.#meterDistill(draft, ownerId);
+    return draft.applies_when;
+  }
+
   /** Meter one distiller call's tokens (best-effort, service-role). */
   async #meterDistill(
     judgement: Pick<
@@ -581,25 +645,33 @@ export class RuleCandidateDetector {
     >,
     ownerId?: string
   ): Promise<void> {
-    const { error } = await this.client.from('usage_events').insert({
-      event_type: 'llm_extraction',
-      // Whose work this is: upkeep of a corpus is done for its owner, so
-      // it lands on their ledger and their allowance, not the instance's.
-      user_id: ownerId ?? null,
-      quantity: judgement.inputTokens + judgement.outputTokens,
-      unit: 'tokens',
-      agent_name: AGENT_NAME,
-      metadata: {
-        purpose: 'rule_distiller',
-        model: judgement.model,
-        input_tokens: judgement.inputTokens,
-        output_tokens: judgement.outputTokens,
-        ...(judgement.ranOnCallerKey ? { own_key: true } : {}),
-      },
-    });
-    if (error) {
+    // Best-effort: a ledger that fails, by error or by throwing, must not
+    // undo the work it records.
+    let failure: string | null;
+    try {
+      const { error } = await this.client.from('usage_events').insert({
+        event_type: 'llm_extraction',
+        // Whose work this is: upkeep of a corpus is done for its owner, so
+        // it lands on their ledger and their allowance, not the instance's.
+        user_id: ownerId ?? null,
+        quantity: judgement.inputTokens + judgement.outputTokens,
+        unit: 'tokens',
+        agent_name: AGENT_NAME,
+        metadata: {
+          purpose: 'rule_distiller',
+          model: judgement.model,
+          input_tokens: judgement.inputTokens,
+          output_tokens: judgement.outputTokens,
+          ...(judgement.ranOnCallerKey ? { own_key: true } : {}),
+        },
+      });
+      failure = error?.message ?? null;
+    } catch (thrown) {
+      failure = thrown instanceof Error ? thrown.message : String(thrown);
+    }
+    if (failure) {
       this.#logger.warn('incubator: distill metering failed', {
-        error: error.message,
+        error: failure,
       });
     }
   }

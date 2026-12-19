@@ -1,3 +1,3 @@
-# zero-memory-watcher — version 0.34.14 (binary = plugin manifest) — built from git ae4da9b-dirty (feature/aws-flavor-s0)  commit=ae4da9b37f4e808b4cb61f27f7fa25a8459fa46b-dirty
-# build-env: bun=1.3.14  target=linux-x64  arch=x86_64  os=Ubuntu 26.04.1 LTS
-990f90dfc25005449309414f5ead80f4af953c633b8ddbfd8bab8c150af56e55  zero-memory-watcher
+# zero-memory-watcher — version 0.35.8 (binary = plugin manifest) — built from git 07c7de8-dirty (fix/additive-output-keys)  commit=07c7de81409b23d3c5b7a66d8a19b2f5f1954eeb-dirty
+# build-env: bun=1.4.4  target=linux-x64  arch=x86_64  os=Ubuntu 26.04.1 LTS
+c36cbebed29fb02b8c7b3b51375a1c5d99e18fc01d42064b5c40fcf404aaf5ad  zero-memory-watcher

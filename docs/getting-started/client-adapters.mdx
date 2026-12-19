@@ -19,8 +19,12 @@ MCP rule delivery is adaptive. Clients without a documented instructions cap
 receive the full applicable rules on `initialize`. Claude Code, whose MCP
 instructions are silently capped at 2 KB, receives a compact router and rule
 inventory instead; the full texts arrive through `build_context.rules[]` and
-its hooks. MCP instructions do not update in place, so reconnect after a rule
-catalog change if that is the delivery path you rely on.
+its hooks. With the rule delivery judge on for the account and the instance
+running the gate (`ZM_RULE_GATE_MODE=live`; `off` by default, while `shadow`
+judges and records but delivers every rule whole), an unpinned rule that
+does not bind the task may arrive there by headline, readable in full at
+`zm://rules/{id}`. MCP instructions do not update in place, so reconnect
+after a rule catalog change if that is the delivery path you rely on.
 
 ## The adapter model
 
@@ -195,7 +199,10 @@ hide the watcher's stored server URL and OAuth token and leave briefing silently
 dead on a fully authorized machine; both the plugin and the installer restore the
 real home from the password database. And `HERMES_HOME` may name either the
 Hermes root or a profile directory, and the installer distinguishes them
-instead of appending a profile name twice.
+instead of appending a profile name twice. In a root, the root itself is the
+profile Hermes calls `default` (`HERMES_PROFILE=default`), and a directory under
+`profiles/` counts as a profile only when Hermes counts it, so the installer
+never installs into the tombstones Hermes keeps for removed profiles.
 
 ## VS Code and Copilot
 

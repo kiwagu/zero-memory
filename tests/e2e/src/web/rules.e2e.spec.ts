@@ -6,6 +6,7 @@
  */
 import { expect, test } from '@playwright/test';
 
+import { admin } from '../helpers/board-store.js';
 import {
   SUGGESTED_SIBLING_SCOPE,
   seedPromotedRuleCandidate,
@@ -105,6 +106,92 @@ test.describe('rules incubator surface', () => {
     await toggle.click();
     await expect(toggle).not.toBeChecked();
     await expect(page.getByTestId('rules-pinned-count')).toHaveCount(0);
+  });
+
+  test('a promoted rule is told when it applies and which guard enforces it', async ({
+    page,
+  }) => {
+    const seed = await readSeedState();
+    const seeded = await seedPromotedRuleCandidate(seed.userA);
+    const clearFields = () =>
+      admin()
+        .from('rule_candidates')
+        .update({ applies_when: null, enforced_by: null })
+        .eq('id', seeded.candidateId);
+    const stored = async () => {
+      const { data } = await admin()
+        .from('rule_candidates')
+        .select('applies_when, enforced_by')
+        .eq('id', seeded.candidateId)
+        .single();
+      return data as {
+        applies_when: string | null;
+        enforced_by: string | null;
+      };
+    };
+
+    try {
+      await clearFields();
+      await signInThroughForm(page, seed.userA);
+      await page.goto('/rules?status=promoted');
+
+      const item = page
+        .getByTestId('rule-item')
+        .filter({ hasText: seeded.candidateId });
+      const appliesWhen = item.getByTestId('rule-applies-when');
+      const missing = item.getByTestId('rule-applies-when-missing');
+      const enforcedBy = item.getByTestId('rule-enforced-by');
+      // Nothing said yet: the judge would read the whole text.
+      await expect(missing).toBeVisible();
+
+      // Enter saves the field; the stored value comes back on the next render.
+      await appliesWhen.fill('  any task that writes a git commit  ');
+      await appliesWhen.press('Enter');
+      await expect(missing).toHaveCount(0);
+      await enforcedBy.fill('one_line_commit');
+      await enforcedBy.press('Enter');
+      await expect.poll(stored).toEqual({
+        applies_when: 'any task that writes a git commit',
+        enforced_by: 'one_line_commit',
+      });
+
+      await page.reload();
+      await expect(appliesWhen).toHaveValue(
+        'any task that writes a git commit'
+      );
+      await expect(enforcedBy).toHaveValue('one_line_commit');
+
+      // Emptying a field clears it. Right after the reload the server's HTML
+      // already shows the field, so a key press can land before React attaches
+      // its handler and save nothing: the edit is repeated until it takes.
+      await expect(async () => {
+        await appliesWhen.fill('');
+        await appliesWhen.press('Enter');
+        await expect(missing).toBeVisible({ timeout: 2_000 });
+      }).toPass();
+      await expect.poll(stored).toEqual({
+        applies_when: null,
+        enforced_by: 'one_line_commit',
+      });
+
+      // A line holding a key is refused, as promote_rule refuses it, and
+      // nothing is stored.
+      await appliesWhen.fill(
+        'tasks that call the API with sk-ant-e2e-rule-line-key-DO-NOT-STORE-4242'
+      );
+      await appliesWhen.press('Enter');
+      await expect(
+        page.getByTestId('rules-queue').getByRole('alert')
+      ).toContainText(
+        'secret_content_rejected: applies_when contains what looks like a secret'
+      );
+      expect(await stored()).toEqual({
+        applies_when: null,
+        enforced_by: 'one_line_commit',
+      });
+    } finally {
+      await clearFields();
+    }
   });
 
   test('revoking a promoted rule needs a reason and clears it from active', async ({
