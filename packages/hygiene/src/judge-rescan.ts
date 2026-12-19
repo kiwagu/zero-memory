@@ -19,6 +19,8 @@
  * filter and its confidence gates intact.
  */
 
+import { RAW_LOG_RETENTION_DAYS } from '@workspace/contracts';
+
 /** Tuning knobs for one re-examination run. */
 export interface JudgeRescanConfig {
   /** Lookback for the traffic count, in days. */
@@ -54,7 +56,7 @@ export interface JudgeRescanConfig {
 
 export const DEFAULT_JUDGE_RESCAN_CONFIG: JudgeRescanConfig = {
   // Mirrors the reinforcement window: one notion of "recently in use".
-  windowDays: 90,
+  windowDays: RAW_LOG_RETENTION_DAYS,
   // Measured against a real corpus before this default was fixed: at three
   // surfacings the eligible population was 885 memories and the queue guard
   // removed under a tenth of their neighbour pairs, because the scan had

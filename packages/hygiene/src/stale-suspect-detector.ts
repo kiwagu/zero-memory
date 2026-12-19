@@ -1,3 +1,4 @@
+import { RAW_LOG_RETENTION_DAYS } from '@workspace/contracts';
 import { createLogger } from '@workspace/logger';
 import { createServiceRoleClient, type Client } from '@workspace/persistence';
 
@@ -11,7 +12,8 @@ export interface StaleSuspectConfig {
 
 export const DEFAULT_STALE_SUSPECT_CONFIG: StaleSuspectConfig = {
   threshold: 2,
-  windowDays: 90,
+  // As far back as the raw ledger reaches: older events are gone.
+  windowDays: RAW_LOG_RETENTION_DAYS,
 };
 
 export interface StaleSuspectResult {

@@ -8,6 +8,8 @@
  * point — the DB stores only the finished multiplier.
  */
 
+import { RAW_LOG_RETENTION_DAYS } from '@workspace/contracts';
+
 /** Tuning knobs for one reinforcement rollup run. */
 export interface ReinforcementConfig {
   /** recall_used lookback window for the usefulness evidence. */
@@ -36,7 +38,8 @@ export interface ReinforcementConfig {
 }
 
 export const DEFAULT_REINFORCEMENT_CONFIG: ReinforcementConfig = {
-  windowDays: 90,
+  // As far back as the raw ledger reaches: older events are gone.
+  windowDays: RAW_LOG_RETENTION_DAYS,
   boostRate: 0.15,
   boostCap: 1.4,
   promotedMultiplier: 0.6,
