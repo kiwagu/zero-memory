@@ -297,16 +297,16 @@ prints the key it stored, and waits first when another backup is running. To res
 
 Eight alarms, all in the function's Region, notify one SNS topic:
 
-| Alarm              | Fires when                                                   |
-| ------------------ | ------------------------------------------------------------ |
-| `InvocationErrors` | an invocation failed or timed out                            |
-| `Throttles`        | requests were refused for lack of concurrency                |
-| `NearTimeout`      | an invocation ran past 90% of the 60-second timeout          |
-| `FailedStarts`     | an instance failed to start (`Runtime.InitError` in the log) |
-| `ServerErrors`     | the server answered 5xx three or more times in five minutes  |
-| `JobErrors`        | a timed job failed                                           |
-| backup `Failed`    | a backup run failed                                          |
-| backup `Missing`   | no backup has been stored for 26 hours                       |
+| Alarm              | Fires when                                                                                           |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `InvocationErrors` | an invocation failed or timed out                                                                    |
+| `Throttles`        | requests were refused for lack of concurrency                                                        |
+| `NearTimeout`      | an invocation ran past 90% of the 60-second timeout: a slow answer, or side writes draining after it |
+| `FailedStarts`     | an instance failed to start (`Runtime.InitError` in the log)                                         |
+| `ServerErrors`     | the server answered 5xx three or more times in five minutes                                          |
+| `JobErrors`        | a timed job failed                                                                                   |
+| backup `Failed`    | a backup run failed                                                                                  |
+| backup `Missing`   | no backup has been stored for 26 hours                                                               |
 
 `FailedStarts`, `ServerErrors` and backup `Missing` count lines of the
 functions' logs through metric filters. The dashboard `zero-memory-<stage>`

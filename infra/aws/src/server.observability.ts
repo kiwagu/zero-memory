@@ -103,7 +103,7 @@ export class ServerObservability extends Construct {
       'NearTimeout',
       server.metricDuration({ period: PERIOD, statistic: 'Maximum' }),
       props.timeout.toMilliseconds() * 0.9,
-      'An invocation ran close to the timeout the edge also enforces.'
+      'An invocation ran close to its timeout: an answer slow enough for the edge to cut, or side writes still draining when the instance was about to freeze.'
     );
     alarm(
       'FailedStarts',
