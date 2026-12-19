@@ -19,7 +19,8 @@ app for one-line-per-entry JSON logs.
   write without awaiting it; a rejection or a synchronous throw is logged at
   warn (with the context and the error message) and dropped, never thrown into
   the caller. `{ beforeAnswer: true }` marks a write a later request reads
-  (the MCP session record), which the answer must not overtake.
+  (the MCP session record), which the answer waits for, up to the
+  invocation's deadline.
   `recordUsage` (`@workspace/usage`) and `recordAudit` (`@workspace/audit`)
   are thin wrappers over it; its fire-and-forget contract is tested here, once
   (`src/run-detached.spec.ts`).

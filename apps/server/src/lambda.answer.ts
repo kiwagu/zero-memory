@@ -25,7 +25,11 @@ export const remainingBudget = (deadline: number): number =>
  * invocation; the time in between is still this invocation's. So the client
  * waits only for the writes a later request reads (the session record, which
  * the next request may load on another instance), never for metering or
- * auditing stuck behind a slow database.
+ * auditing stuck behind a slow database. Even those it waits for only until
+ * the deadline: past it, the answer goes out without them, and says so.
+ *
+ * The side writes are drained whether or not the answer could be posted, so a
+ * failed post never freezes the instance on a hand-off still in flight.
  */
 export const answerInvocation = async (
   answer: () => Promise<unknown>,
@@ -38,11 +42,14 @@ export const answerInvocation = async (
       pending: unsaved,
     });
   }
-  await answer();
-  const pending = await drainDetached(remainingBudget(deadline));
-  if (pending > 0) {
-    logger.warn('side writes still pending when the instance froze', {
-      pending,
-    });
+  try {
+    await answer();
+  } finally {
+    const pending = await drainDetached(remainingBudget(deadline));
+    if (pending > 0) {
+      logger.warn('side writes still pending when the instance froze', {
+        pending,
+      });
+    }
   }
 };

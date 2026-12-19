@@ -78,6 +78,40 @@ describe('answerInvocation', () => {
     expect(savedWhenAnswered).toEqual([true]);
   });
 
+  it('lands the side writes even when posting the answer fails', async () => {
+    const logger = spyLogger();
+    const handOff = heldWrite(logger);
+    setTimeout(handOff.release, 50);
+
+    await expect(
+      answerInvocation(
+        () => Promise.reject(new Error('runtime API unreachable')),
+        Date.now() + 5_000,
+        logger
+      )
+    ).rejects.toThrow('runtime API unreachable');
+
+    expect(handOff.landed()).toBe(true);
+  });
+
+  it('answers at the deadline when a write a later request reads never lands, and says so', async () => {
+    const logger = spyLogger();
+    const session = heldWrite(logger, { beforeAnswer: true });
+    const answer = vi.fn(async () => undefined);
+    const deadline = Date.now() + 700;
+
+    await answerInvocation(answer, deadline, logger);
+    const returnedAt = Date.now();
+    session.release();
+
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(returnedAt).toBeLessThan(deadline);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'writes a later request reads still pending at the answer',
+      { pending: 1 }
+    );
+  });
+
   it('stops waiting before the deadline and says how many side writes are left', async () => {
     const logger = spyLogger();
     const stuck = heldWrite(logger);
