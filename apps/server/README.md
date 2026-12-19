@@ -26,9 +26,10 @@ CQRS buses. Nothing depends on this app; it depends on almost every package.
   default, in DynamoDB when `ZM_MCP_SESSION_TABLE` names a table. `GET /mcp`
   answers 405: the server sends nothing outside a response.
 - `src/lambda.ts` — the same HTTP handler as an AWS Lambda function behind a
-  function URL: a custom runtime on the Lambda Runtime API, which drains the
-  request's side writes (`drainDetached`) before posting each response,
-  because Lambda freezes the process once a response is out. Sessions and
+  function URL: a custom runtime on the Lambda Runtime API. It posts each
+  answer as soon as the writes a later request reads have landed, then drains
+  the request's other side writes before asking for the next invocation, the
+  moment Lambda freezes the process (`src/lambda.answer.ts`). Sessions and
   the OAuth rate limiter's counts live in DynamoDB
   (`src/rate-limit.dynamodb-limiter.ts`), shared by every instance. Behind
   the edge it answers only requests carrying `x-origin-verify`, and takes the

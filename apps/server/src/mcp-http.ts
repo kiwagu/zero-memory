@@ -170,8 +170,8 @@ export const createMcpHttpRoutes = (options: McpHttpOptions) => {
       // later scope-less writes ride the project. There is no transport-level
       // alternative — MCP deprecated Roots (SEP-2577) and removed the
       // streamable-HTTP GET stream, so the server cannot ask the client for
-      // its workspace on its own. The store write is a side write: a runtime
-      // that freezes after the response drains it first.
+      // its workspace on its own. The store write is a side write the answer
+      // waits for: the next request may load the session on another instance.
       sessionScope: {
         attachProjectScope: (scope) => {
           session.defaultScope = scope;
@@ -179,7 +179,8 @@ export const createMcpHttpRoutes = (options: McpHttpOptions) => {
             () => sessions.attachScope(session.sessionId, scope),
             logger,
             'failed to attach the session to its project',
-            { sessionId: session.sessionId }
+            { sessionId: session.sessionId },
+            { beforeAnswer: true }
           );
         },
         currentProjectScope: () => session.defaultScope,
@@ -197,7 +198,8 @@ export const createMcpHttpRoutes = (options: McpHttpOptions) => {
             () => sessions.setResultBudget(session.sessionId, chars),
             logger,
             'failed to keep the client result budget with the session',
-            { sessionId: session.sessionId }
+            { sessionId: session.sessionId },
+            { beforeAnswer: true }
           );
         },
       },

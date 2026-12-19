@@ -13,6 +13,7 @@ import {
 import { rateLimiterOptionsFromEnv } from '@workspace/mcp-auth';
 
 import { createHttpHandler } from './http-handler.js';
+import { answerInvocation, remainingBudget } from './lambda.answer.js';
 import {
   isDirectInvocation,
   jobsFunctionDispatcher,
@@ -43,10 +44,11 @@ import { DynamoDbWorkClaims } from './work-claims.dynamodb.js';
  * DynamoDB, because consecutive requests of one session can land on
  * different instances; so does the OAuth rate limiter's count.
  *
- * Lambda freezes the process as soon as a response is posted, so the side
- * writes started during the request (metering, audit, the session's project)
- * are drained first; an instance that is recycled while frozen would lose
- * them otherwise.
+ * Lambda freezes the process when the runtime asks for the next invocation,
+ * and an instance recycled while frozen loses whatever was still in flight. So
+ * the side writes a request started (metering, audit, the session's project)
+ * are drained before that ask, but after the answer is posted: the client
+ * waits only for the writes a later request reads, never for a slow database.
  *
  * Configuration that cannot sit on the function itself (secrets, the edge's
  * own address) is loaded once per instance before the server is composed,
@@ -64,9 +66,6 @@ if (!runtimeApi) {
   throw new Error('AWS_LAMBDA_RUNTIME_API is not set: not running in Lambda.');
 }
 const invocationUrl = `http://${runtimeApi}/2018-06-01/runtime/invocation`;
-
-/** Keep this much of the invocation's time for posting the response. */
-const POST_RESERVE_MS = 500;
 
 const reportInitError = async (error: unknown): Promise<never> => {
   const message = error instanceof Error ? error.message : String(error);
@@ -194,7 +193,7 @@ for (;;) {
     if (job) {
       const startedAt = performance.now();
       await runJob(job, workClaims);
-      await drainDetached(Math.max(0, deadline - Date.now() - POST_RESERVE_MS));
+      await drainDetached(remainingBudget(deadline));
       const duration_ms = Math.round(performance.now() - startedAt);
       logger.info('job complete', { job: job.job, duration_ms });
       await fetch(`${invocationUrl}/${invocationId}/response`, {
@@ -231,18 +230,15 @@ for (;;) {
     sourceIps.set(request, event.requestContext.http.sourceIp);
     const response = await handler!.handle(request);
     const result = await functionUrlResultFromResponse(response);
-    const pending = await drainDetached(
-      Math.max(0, deadline - Date.now() - POST_RESERVE_MS)
+    await answerInvocation(
+      () =>
+        fetch(`${invocationUrl}/${invocationId}/response`, {
+          method: 'POST',
+          body: JSON.stringify(result),
+        }),
+      deadline,
+      logger
     );
-    if (pending > 0) {
-      logger.warn('side writes still pending when the response went out', {
-        pending,
-      });
-    }
-    await fetch(`${invocationUrl}/${invocationId}/response`, {
-      method: 'POST',
-      body: JSON.stringify(result),
-    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error('invocation failed', { error: message });
