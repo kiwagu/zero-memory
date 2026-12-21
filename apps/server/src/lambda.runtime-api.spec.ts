@@ -29,7 +29,8 @@ const spyLogger = (): Logger => {
 
 interface Delivery {
   requestId: string;
-  attemptId: string;
+  /** Absent where the platform sends no attempt id: the header is optional. */
+  attemptId?: string;
 }
 
 interface Post {
@@ -67,7 +68,9 @@ const fakeLambda = async (options: {
         }
         response.writeHead(200, {
           'lambda-runtime-aws-request-id': delivery.requestId,
-          'lambda-runtime-invocation-id': delivery.attemptId,
+          ...(delivery.attemptId
+            ? { 'lambda-runtime-invocation-id': delivery.attemptId }
+            : {}),
           'lambda-runtime-deadline-ms': String(Date.now() + 60_000),
           'content-type': 'application/json',
         });
@@ -248,31 +251,62 @@ describe('serveInvocations', () => {
     expect(exit).not.toHaveBeenCalled();
   });
 
-  it('restarts before taking another invocation when the handler asks, even when Lambda refuses its answer', async () => {
+  it('serves distinct requests where Lambda sends no attempt id, and stops one handed back', async () => {
     const lambda = await fakeLambda({
       deliveries: [
-        { requestId: 'req-1', attemptId: 'attempt-1' },
-        { requestId: 'req-2', attemptId: 'attempt-2' },
+        { requestId: 'req-1' },
+        { requestId: 'req-2' },
+        { requestId: 'req-2' },
       ],
-      responseStatuses: [400],
+      responseStatuses: [202, 202, 202],
       errorStatus: 202,
     });
     close = lambda.close;
 
-    const { outcome, handled, exit } = await serve(
-      lambda,
-      async (api, invocation, turn) => {
-        turn.restartAfter();
-        await answerOk(api, invocation);
-      }
-    );
+    const { outcome, handled, exit } = await serve(lambda);
 
-    expect(handled).toHaveLength(1);
-    expect(failureReported(lambda.posts.at(-1))).toMatchObject({
-      errorType: 'Runtime.AnswerRefused',
-    });
-    expect(lambda.nexts()).toBe(1);
+    expect(handled.map((invocation) => invocation.requestId)).toEqual([
+      'req-1',
+      'req-2',
+    ]);
+    expect(lambda.posts.map((post) => [post.path, post.attemptId])).toEqual([
+      ['response', undefined],
+      ['response', undefined],
+    ]);
+    expect(lambda.nexts()).toBe(3);
     expect(outcome).toBeInstanceOf(Exited);
     expect(exit).toHaveBeenCalledWith(1);
   });
+
+  it.each([
+    { answer: 'takes', statuses: [202], posted: ['response'] },
+    { answer: 'refuses', statuses: [400], posted: ['response', 'error'] },
+  ])(
+    'restarts before taking another invocation when the handler asks, and Lambda $answer its answer',
+    async ({ statuses, posted }) => {
+      const lambda = await fakeLambda({
+        deliveries: [
+          { requestId: 'req-1', attemptId: 'attempt-1' },
+          { requestId: 'req-2', attemptId: 'attempt-2' },
+        ],
+        responseStatuses: statuses,
+        errorStatus: 202,
+      });
+      close = lambda.close;
+
+      const { outcome, handled, exit } = await serve(
+        lambda,
+        async (api, invocation, turn) => {
+          turn.restartAfter();
+          await answerOk(api, invocation);
+        }
+      );
+
+      expect(handled).toHaveLength(1);
+      expect(lambda.posts.map((post) => post.path)).toEqual(posted);
+      expect(lambda.nexts()).toBe(1);
+      expect(outcome).toBeInstanceOf(Exited);
+      expect(exit).toHaveBeenCalledWith(1);
+    }
+  );
 });
