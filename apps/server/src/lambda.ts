@@ -42,6 +42,7 @@ import {
   runtimeApiAt,
   serveInvocations,
   type Invocation,
+  type Turn,
 } from './lambda.runtime-api.js';
 import { DynamoDbMcpSessionStore } from './mcp-session.dynamodb-store.js';
 import { DynamoDbRateLimiter } from './rate-limit.dynamodb-limiter.js';
@@ -60,9 +61,9 @@ import { DynamoDbWorkClaims } from './work-claims.dynamodb.js';
  * are drained before that ask, but after the answer is posted: the client
  * waits only for the writes a later request reads, never for a slow database.
  *
- * Every call to the Runtime API checks Lambda's status, and a request runs at
- * most once per attempt: an answer Lambda refuses is logged with its reason,
- * never served again. A request still running a few seconds before the
+ * Every call to the Runtime API checks Lambda's status, and an attempt is
+ * served at most once: an answer Lambda refuses is logged with its reason, and
+ * an attempt handed back is never run again. A request still running a few seconds before the
  * deadline is answered with 504 and named in the log, and the instance
  * restarts rather than carry its unfinished work into a later invocation.
  *
@@ -192,7 +193,10 @@ const warmUp = async (): Promise<{ warm: true; duration_ms: number }> => {
 
 const api = runtimeApiAt(runtimeApi);
 
-const handleInvocation = async (invocation: Invocation): Promise<void> => {
+const handleInvocation = async (
+  invocation: Invocation,
+  turn: Turn
+): Promise<void> => {
   const event = invocation.event as FunctionUrlEvent | WarmUpEvent;
   if (isWarmUp(event)) {
     await api.respond(invocation, JSON.stringify(await warmUp()));
@@ -240,16 +244,17 @@ const handleInvocation = async (invocation: Invocation): Promise<void> => {
     () => describeFunctionUrlRequest(event),
     logger
   );
+  if (late) {
+    // The late request's work is still running. Left alone it would resume,
+    // half done, inside a later invocation; a fresh instance starts clean,
+    // whether or not Lambda takes the 504.
+    turn.restartAfter();
+  }
   await answerInvocation(
     () => api.respond(invocation, JSON.stringify(result)),
     invocation.deadline,
     logger
   );
-  if (late) {
-    // The late request's work is still running. Left alone it would resume,
-    // half done, inside a later invocation; a fresh instance starts clean.
-    process.exit(1);
-  }
 };
 
 await serveInvocations(api, handleInvocation, logger, (code) =>

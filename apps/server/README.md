@@ -32,10 +32,11 @@ CQRS buses. Nothing depends on this app; it depends on almost every package.
   moment Lambda freezes the process (`src/lambda.answer.ts`). Every Runtime
   API call checks Lambda's status (`src/lambda.runtime-api.ts`): an answer
   Lambda refuses is logged with its reason (`lambda refused the answer`) and
-  reported as failed, never served again, and the runtime restarts when
-  Lambda takes neither. A request still running five seconds before the
-  deadline is answered 504 and named in the log by method, path and tool,
-  and the instance restarts. Sessions and
+  reported as failed. An attempt is served at most once: the runtime
+  restarts when Lambda hands back the attempt it just served, or takes
+  neither the answer nor the failure report. A request still running five
+  seconds before the deadline is answered 504 and named in the log by
+  method, path and tool, and the instance restarts. Sessions and
   the OAuth rate limiter's counts live in DynamoDB
   (`src/rate-limit.dynamodb-limiter.ts`), shared by every instance. Behind
   the edge it answers only requests carrying `x-origin-verify`, and takes the

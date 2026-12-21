@@ -148,40 +148,52 @@ describe('resultInTime', () => {
     body: 'done',
     isBase64Encoded: false,
   };
-  const after = (ms: number): Promise<FunctionUrlResult> =>
-    new Promise((resolve) => setTimeout(() => resolve(ok), ms));
+  // The reserve is 5 s: with this deadline the work has 200 ms.
+  const deadlineIn = (now: number) => now + 5_200;
 
-  it('passes on work that finishes just before only the reserve is left', async () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('passes on work that finishes within the last moment before the reserve', async () => {
+    vi.useFakeTimers();
     const logger = spyLogger();
-    // The reserve is 5 s: this deadline leaves the work 300 ms.
-    const deadline = Date.now() + 5_300;
-
-    const answered = await resultInTime(
-      after(150),
-      deadline,
+    const work = new Promise<FunctionUrlResult>((resolve) =>
+      setTimeout(() => resolve(ok), 199)
+    );
+    const answered = resultInTime(
+      work,
+      deadlineIn(Date.now()),
       () => ({ path: '/mcp' }),
       logger
     );
 
-    expect(answered).toEqual({ result: ok, late: false });
+    await vi.advanceTimersByTimeAsync(199);
+
+    await expect(answered).resolves.toEqual({ result: ok, late: false });
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('answers 504 when the work is still running once only the reserve is left, and names the request', async () => {
+  it('answers 504 exactly when only the reserve is left, and names the request', async () => {
+    vi.useFakeTimers();
     const logger = spyLogger();
-    const startedAt = Date.now();
-    const deadline = startedAt + 5_200;
-
-    const answered = await resultInTime(
+    let settled = false;
+    const answered = resultInTime(
       new Promise<FunctionUrlResult>(() => undefined),
-      deadline,
+      deadlineIn(Date.now()),
       () => ({ method: 'POST', path: '/mcp', tool: 'recall' }),
       logger
-    );
+    ).finally(() => {
+      settled = true;
+    });
 
-    expect(answered.late).toBe(true);
-    expect(answered.result.statusCode).toBe(504);
-    expect(Date.now()).toBeLessThan(deadline - 4_000);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    const { result, late } = await answered;
+    expect(late).toBe(true);
+    expect(result.statusCode).toBe(504);
     expect(logger.error).toHaveBeenCalledWith(
       'request still running close to the deadline; answered 504',
       { method: 'POST', path: '/mcp', tool: 'recall' }

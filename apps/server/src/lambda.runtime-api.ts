@@ -99,27 +99,37 @@ export const runtimeApiAt = (address: string): RuntimeApi => {
 const sameAttempt = (a: Invocation, b: Invocation): boolean =>
   a.requestId === b.requestId && a.attemptId === b.attemptId;
 
+/** What a handler may ask of the loop for the invocation it serves. */
+export interface Turn {
+  /**
+   * End the instance once this invocation is settled, before taking another:
+   * the handler leaves work running that must not resume inside a later one.
+   */
+  restartAfter(): void;
+}
+
 /**
  * Serves invocations one after another for as long as the instance lives.
  * `handle` answers an invocation through the Runtime API itself; when it
  * throws, the invocation is reported as failed.
  *
- * Lambda keeps handing back an invocation it has not taken an answer for.
- * Serving it again would run the same request again (a write as often as
- * Lambda repeats it) until the invocation times out. So a request runs at most
- * once per attempt: when Lambda refuses both the answer and the failure
- * report, or hands back the attempt whose answer it refused, the runtime
- * exits, which ends the invocation at once and starts a fresh instance. A new
- * attempt at the same request (Lambda retrying an asynchronous invocation) is
- * served as usual.
+ * An attempt is served at most once. Lambda uses each attempt id once, yet it
+ * kept handing back an invocation whose answer it had not taken; serving it
+ * again ran the same request again (a write as often as Lambda repeated it)
+ * until the invocation timed out. So when the attempt just served comes back,
+ * however it ended, or when Lambda refuses both the answer and the failure
+ * report, the runtime exits: that ends the invocation at once and starts a
+ * fresh instance. A new attempt at the same request (Lambda retrying an
+ * asynchronous invocation) is served as usual. A refused answer is logged
+ * with Lambda's own reason.
  */
 export const serveInvocations = async (
   api: RuntimeApi,
-  handle: (invocation: Invocation) => Promise<void>,
+  handle: (invocation: Invocation, turn: Turn) => Promise<void>,
   logger: Logger,
   exit: (code: number) => never
 ): Promise<never> => {
-  let refused: Invocation | null = null;
+  let served: Invocation | null = null;
   for (;;) {
     let invocation: Invocation;
     try {
@@ -131,28 +141,32 @@ export const serveInvocations = async (
       );
       return exit(1);
     }
-    if (refused && sameAttempt(refused, invocation)) {
+    const ids = {
+      lambda_request_id: invocation.requestId,
+      lambda_attempt_id: invocation.attemptId,
+    };
+    if (served && sameAttempt(served, invocation)) {
       logger.error(
-        'lambda handed back an invocation whose answer it refused; restarting the runtime',
-        {
-          lambda_request_id: invocation.requestId,
-          lambda_attempt_id: invocation.attemptId,
-        }
+        'lambda handed back an invocation already served; restarting the runtime',
+        ids
       );
       return exit(1);
     }
-    refused = null;
+    served = invocation;
+    let restart = false;
     try {
-      await handle(invocation);
+      await handle(invocation, {
+        restartAfter: () => {
+          restart = true;
+        },
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       let errorType = 'Runtime.HandlerError';
       if (error instanceof RuntimeApiRefusal && error.call === 'response') {
-        refused = invocation;
         errorType = 'Runtime.AnswerRefused';
         logger.error('lambda refused the answer', {
-          lambda_request_id: invocation.requestId,
-          lambda_attempt_id: invocation.attemptId,
+          ...ids,
           status: error.status,
           detail: error.detail,
         });
@@ -165,13 +179,19 @@ export const serveInvocations = async (
         logger.error(
           'lambda refused the failure report too; restarting the runtime',
           {
-            lambda_request_id: invocation.requestId,
-            lambda_attempt_id: invocation.attemptId,
+            ...ids,
             error: failure instanceof Error ? failure.message : String(failure),
           }
         );
         return exit(1);
       }
+    }
+    if (restart) {
+      logger.warn(
+        'restarting the runtime: the invocation left work running',
+        ids
+      );
+      return exit(1);
     }
   }
 };

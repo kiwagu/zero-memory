@@ -59,36 +59,52 @@ describe('requestFromFunctionUrlEvent', () => {
 });
 
 describe('describeFunctionUrlRequest', () => {
-  it('names an MCP call by its tool and never by its arguments, base64 body included', () => {
-    const call = JSON.stringify({
-      jsonrpc: '2.0',
-      id: 7,
-      method: 'tools/call',
-      params: { name: 'session_receipt', arguments: { since: 'secret' } },
-    });
+  const rpc = (message: Record<string, unknown>) =>
+    JSON.stringify({ jsonrpc: '2.0', id: 7, ...message });
 
-    expect(
-      describeFunctionUrlRequest(
-        event({
-          body: Buffer.from(call).toString('base64'),
-          isBase64Encoded: true,
+  it.each([
+    {
+      request: 'a tool call, base64-encoded',
+      body: Buffer.from(
+        rpc({
+          method: 'tools/call',
+          params: { name: 'session_receipt', arguments: { since: 'secret' } },
         })
-      )
-    ).toEqual({
-      method: 'POST',
-      path: '/mcp',
-      rpc_method: 'tools/call',
-      tool: 'session_receipt',
-    });
-  });
-
-  it('names a request whose body is not JSON by its method and path', () => {
-    expect(
-      describeFunctionUrlRequest(
-        event({ body: 'grant_type=refresh_token', rawPath: '/oauth/token' })
-      )
-    ).toEqual({ method: 'POST', path: '/oauth/token' });
-  });
+      ).toString('base64'),
+      isBase64Encoded: true,
+      named: { rpc_method: 'tools/call', tool: 'session_receipt' },
+    },
+    {
+      request: 'a JSON-RPC call that is no tool call',
+      body: rpc({ method: 'initialize', params: { name: 'not-a-tool' } }),
+      named: { rpc_method: 'initialize' },
+    },
+    {
+      request: 'a tool call whose name is not an identifier',
+      body: rpc({
+        method: 'tools/call',
+        params: { name: 'Dear diary, today' },
+      }),
+      named: { rpc_method: 'tools/call' },
+    },
+    {
+      request: 'JSON outside a JSON-RPC envelope',
+      body: JSON.stringify({ method: 'x', params: { name: 'Anna Petrova' } }),
+      named: {},
+    },
+    {
+      request: 'a body that is not JSON',
+      body: 'grant_type=refresh_token',
+      named: {},
+    },
+  ])(
+    'names $request by identifiers only, never by its text',
+    ({ body, isBase64Encoded, named }) => {
+      expect(
+        describeFunctionUrlRequest(event({ body, isBase64Encoded }))
+      ).toEqual({ method: 'POST', path: '/mcp', ...named });
+    }
+  );
 });
 
 describe('functionUrlResultFromResponse', () => {
