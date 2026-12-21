@@ -4,6 +4,8 @@ import {
   type Logger,
 } from '@workspace/logger';
 
+import type { FunctionUrlResult } from './lambda.function-url.js';
+
 /**
  * Keep this much of the invocation's time for asking the Runtime API for the
  * next one. Lambda freezes an instance when it asks; an invocation still
@@ -15,6 +17,57 @@ const NEXT_RESERVE_MS = 500;
 /** What is left of the invocation once the reserve is set aside. */
 export const remainingBudget = (deadline: number): number =>
   Math.max(0, deadline - Date.now() - NEXT_RESERVE_MS);
+
+/**
+ * Keep this much of the invocation for answering a request whose work has not
+ * finished. The edge cuts the connection at the function's timeout, and a
+ * request still running then leaves no line at all; answering first leaves
+ * one that names it.
+ */
+const LATE_RESERVE_MS = 5_000;
+
+const GATEWAY_TIMEOUT: FunctionUrlResult = {
+  statusCode: 504,
+  headers: { 'content-type': 'text/plain' },
+  body: 'Gateway Timeout',
+  isBase64Encoded: false,
+};
+
+/**
+ * A request's result, or a 504 when its work is still running once only the
+ * reserve is left before the deadline. A late request is named in the log
+ * (`describe` says how), and `late` tells the caller its work is still
+ * running.
+ */
+export const resultInTime = async (
+  work: Promise<FunctionUrlResult>,
+  deadline: number,
+  describe: () => Record<string, unknown>,
+  logger: Logger
+): Promise<{ result: FunctionUrlResult; late: boolean }> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'late'>((resolve) => {
+    timer = setTimeout(
+      () => resolve('late'),
+      Math.max(0, deadline - Date.now() - LATE_RESERVE_MS)
+    );
+  });
+  try {
+    const outcome = await Promise.race([work, late]);
+    if (outcome !== 'late') {
+      return { result: outcome, late: false };
+    }
+    // Whatever the work does from here on, nobody waits for it.
+    work.catch(() => undefined);
+    logger.error(
+      'request still running close to the deadline; answered 504',
+      describe()
+    );
+    return { result: GATEWAY_TIMEOUT, late: true };
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 /**
  * Hands a request's answer to Lambda as soon as it may go, then lands the

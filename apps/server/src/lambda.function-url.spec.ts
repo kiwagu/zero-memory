@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  describeFunctionUrlRequest,
   functionUrlResultFromResponse,
   requestFromFunctionUrlEvent,
   type FunctionUrlEvent,
@@ -55,6 +56,55 @@ describe('requestFromFunctionUrlEvent', () => {
 
     expect(await request.text()).toBe('grant_type=refresh_token');
   });
+});
+
+describe('describeFunctionUrlRequest', () => {
+  const rpc = (message: Record<string, unknown>) =>
+    JSON.stringify({ jsonrpc: '2.0', id: 7, ...message });
+
+  it.each([
+    {
+      request: 'a tool call, base64-encoded',
+      body: Buffer.from(
+        rpc({
+          method: 'tools/call',
+          params: { name: 'session_receipt', arguments: { since: 'secret' } },
+        })
+      ).toString('base64'),
+      isBase64Encoded: true,
+      named: { rpc_method: 'tools/call', tool: 'session_receipt' },
+    },
+    {
+      request: 'a JSON-RPC call that is no tool call',
+      body: rpc({ method: 'initialize', params: { name: 'not-a-tool' } }),
+      named: { rpc_method: 'initialize' },
+    },
+    {
+      request: 'a tool call whose name is not an identifier',
+      body: rpc({
+        method: 'tools/call',
+        params: { name: 'Dear diary, today' },
+      }),
+      named: { rpc_method: 'tools/call' },
+    },
+    {
+      request: 'JSON outside a JSON-RPC envelope',
+      body: JSON.stringify({ method: 'x', params: { name: 'Anna Petrova' } }),
+      named: {},
+    },
+    {
+      request: 'a body that is not JSON',
+      body: 'grant_type=refresh_token',
+      named: {},
+    },
+  ])(
+    'names $request by identifiers only, never by its text',
+    ({ body, isBase64Encoded, named }) => {
+      expect(
+        describeFunctionUrlRequest(event({ body, isBase64Encoded }))
+      ).toEqual({ method: 'POST', path: '/mcp', ...named });
+    }
+  );
 });
 
 describe('functionUrlResultFromResponse', () => {

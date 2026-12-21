@@ -56,6 +56,60 @@ export const requestFromFunctionUrlEvent = (
   });
 };
 
+/** A JSON-RPC method or tool name: an identifier, never free text. */
+const IDENTIFIER = /^[\w./-]{1,64}$/;
+
+/**
+ * What to name a request by in the log: its method and path and, for a
+ * JSON-RPC call, its method and, for a tool call, the tool. Only values shaped
+ * like identifiers are taken, so a person's text never lands in the log, and
+ * never the arguments.
+ */
+export const describeFunctionUrlRequest = (
+  event: FunctionUrlEvent
+): Record<string, string> => {
+  const described: Record<string, string> = {
+    method: event.requestContext.http.method.toUpperCase(),
+    path: event.rawPath,
+  };
+  if (event.body === undefined) {
+    return described;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
+      event.isBase64Encoded
+        ? Buffer.from(event.body, 'base64').toString('utf8')
+        : event.body
+    );
+  } catch {
+    // Not JSON: the method and path are all there is to say.
+    return described;
+  }
+  const message = (Array.isArray(parsed) ? parsed[0] : parsed) as {
+    jsonrpc?: unknown;
+    method?: unknown;
+    params?: { name?: unknown } | null;
+  } | null;
+  if (
+    message?.jsonrpc !== '2.0' ||
+    typeof message.method !== 'string' ||
+    !IDENTIFIER.test(message.method)
+  ) {
+    return described;
+  }
+  described.rpc_method = message.method;
+  const tool = message.params?.name;
+  if (
+    message.method === 'tools/call' &&
+    typeof tool === 'string' &&
+    IDENTIFIER.test(tool)
+  ) {
+    described.tool = tool;
+  }
+  return described;
+};
+
 /**
  * The whole response, read to its end, as the result a function URL returns.
  * Reading to the end is what makes an SSE answer to a POST fit here: the
