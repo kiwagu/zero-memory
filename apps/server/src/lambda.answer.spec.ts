@@ -1,7 +1,8 @@
 import { drainDetached, runDetached, type Logger } from '@workspace/logger';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { answerInvocation } from './lambda.answer.js';
+import { answerInvocation, resultInTime } from './lambda.answer.js';
+import type { FunctionUrlResult } from './lambda.function-url.js';
 
 const spyLogger = (): Logger => {
   const logger: Logger = {
@@ -136,6 +137,54 @@ describe('answerInvocation', () => {
     expect(logger.warn).toHaveBeenCalledWith(
       'side writes still pending when the instance froze',
       { pending: 1 }
+    );
+  });
+});
+
+describe('resultInTime', () => {
+  const ok: FunctionUrlResult = {
+    statusCode: 200,
+    headers: {},
+    body: 'done',
+    isBase64Encoded: false,
+  };
+  const after = (ms: number): Promise<FunctionUrlResult> =>
+    new Promise((resolve) => setTimeout(() => resolve(ok), ms));
+
+  it('passes on work that finishes just before only the reserve is left', async () => {
+    const logger = spyLogger();
+    // The reserve is 5 s: this deadline leaves the work 300 ms.
+    const deadline = Date.now() + 5_300;
+
+    const answered = await resultInTime(
+      after(150),
+      deadline,
+      () => ({ path: '/mcp' }),
+      logger
+    );
+
+    expect(answered).toEqual({ result: ok, late: false });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('answers 504 when the work is still running once only the reserve is left, and names the request', async () => {
+    const logger = spyLogger();
+    const startedAt = Date.now();
+    const deadline = startedAt + 5_200;
+
+    const answered = await resultInTime(
+      new Promise<FunctionUrlResult>(() => undefined),
+      deadline,
+      () => ({ method: 'POST', path: '/mcp', tool: 'recall' }),
+      logger
+    );
+
+    expect(answered.late).toBe(true);
+    expect(answered.result.statusCode).toBe(504);
+    expect(Date.now()).toBeLessThan(deadline - 4_000);
+    expect(logger.error).toHaveBeenCalledWith(
+      'request still running close to the deadline; answered 504',
+      { method: 'POST', path: '/mcp', tool: 'recall' }
     );
   });
 });

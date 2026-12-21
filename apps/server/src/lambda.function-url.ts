@@ -57,6 +57,43 @@ export const requestFromFunctionUrlEvent = (
 };
 
 /**
+ * What to name a request by in the log: its method and path and, for an MCP
+ * call, the JSON-RPC method and the tool it calls. Never the arguments, which
+ * may carry a person's text.
+ */
+export const describeFunctionUrlRequest = (
+  event: FunctionUrlEvent
+): Record<string, string> => {
+  const described: Record<string, string> = {
+    method: event.requestContext.http.method.toUpperCase(),
+    path: event.rawPath,
+  };
+  if (event.body === undefined) {
+    return described;
+  }
+  try {
+    const parsed: unknown = JSON.parse(
+      event.isBase64Encoded
+        ? Buffer.from(event.body, 'base64').toString('utf8')
+        : event.body
+    );
+    const message = (Array.isArray(parsed) ? parsed[0] : parsed) as {
+      method?: unknown;
+      params?: { name?: unknown };
+    } | null;
+    if (typeof message?.method === 'string') {
+      described.rpc_method = message.method;
+    }
+    if (typeof message?.params?.name === 'string') {
+      described.tool = message.params.name;
+    }
+  } catch {
+    // Not JSON: the method and path are all there is to say.
+  }
+  return described;
+};
+
+/**
  * The whole response, read to its end, as the result a function URL returns.
  * Reading to the end is what makes an SSE answer to a POST fit here: the
  * stream closes once the last JSON-RPC response is written, so the body is a

@@ -29,7 +29,13 @@ CQRS buses. Nothing depends on this app; it depends on almost every package.
   function URL: a custom runtime on the Lambda Runtime API. It posts each
   answer as soon as the writes a later request reads have landed, then drains
   the request's other side writes before asking for the next invocation, the
-  moment Lambda freezes the process (`src/lambda.answer.ts`). Sessions and
+  moment Lambda freezes the process (`src/lambda.answer.ts`). Every Runtime
+  API call checks Lambda's status (`src/lambda.runtime-api.ts`): an answer
+  Lambda refuses is logged with its reason (`lambda refused the answer`) and
+  reported as failed, never served again, and the runtime restarts when
+  Lambda takes neither. A request still running five seconds before the
+  deadline is answered 504 and named in the log by method, path and tool,
+  and the instance restarts. Sessions and
   the OAuth rate limiter's counts live in DynamoDB
   (`src/rate-limit.dynamodb-limiter.ts`), shared by every instance. Behind
   the edge it answers only requests carrying `x-origin-verify`, and takes the

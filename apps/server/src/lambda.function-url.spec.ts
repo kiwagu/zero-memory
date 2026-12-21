@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  describeFunctionUrlRequest,
   functionUrlResultFromResponse,
   requestFromFunctionUrlEvent,
   type FunctionUrlEvent,
@@ -54,6 +55,39 @@ describe('requestFromFunctionUrlEvent', () => {
     );
 
     expect(await request.text()).toBe('grant_type=refresh_token');
+  });
+});
+
+describe('describeFunctionUrlRequest', () => {
+  it('names an MCP call by its tool and never by its arguments, base64 body included', () => {
+    const call = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'session_receipt', arguments: { since: 'secret' } },
+    });
+
+    expect(
+      describeFunctionUrlRequest(
+        event({
+          body: Buffer.from(call).toString('base64'),
+          isBase64Encoded: true,
+        })
+      )
+    ).toEqual({
+      method: 'POST',
+      path: '/mcp',
+      rpc_method: 'tools/call',
+      tool: 'session_receipt',
+    });
+  });
+
+  it('names a request whose body is not JSON by its method and path', () => {
+    expect(
+      describeFunctionUrlRequest(
+        event({ body: 'grant_type=refresh_token', rawPath: '/oauth/token' })
+      )
+    ).toEqual({ method: 'POST', path: '/oauth/token' });
   });
 });
 

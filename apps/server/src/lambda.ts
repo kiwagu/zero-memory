@@ -13,7 +13,11 @@ import {
 import { rateLimiterOptionsFromEnv } from '@workspace/mcp-auth';
 
 import { createHttpHandler } from './http-handler.js';
-import { answerInvocation, remainingBudget } from './lambda.answer.js';
+import {
+  answerInvocation,
+  remainingBudget,
+  resultInTime,
+} from './lambda.answer.js';
 import {
   isDirectInvocation,
   jobsFunctionDispatcher,
@@ -28,11 +32,17 @@ import {
   loadRuntimeConfig,
 } from './lambda.config.js';
 import {
+  describeFunctionUrlRequest,
   functionUrlResultFromResponse,
   requestFromFunctionUrlEvent,
   type FunctionUrlEvent,
   type FunctionUrlResult,
 } from './lambda.function-url.js';
+import {
+  runtimeApiAt,
+  serveInvocations,
+  type Invocation,
+} from './lambda.runtime-api.js';
 import { DynamoDbMcpSessionStore } from './mcp-session.dynamodb-store.js';
 import { DynamoDbRateLimiter } from './rate-limit.dynamodb-limiter.js';
 import { DynamoDbWorkClaims } from './work-claims.dynamodb.js';
@@ -50,6 +60,12 @@ import { DynamoDbWorkClaims } from './work-claims.dynamodb.js';
  * are drained before that ask, but after the answer is posted: the client
  * waits only for the writes a later request reads, never for a slow database.
  *
+ * Every call to the Runtime API checks Lambda's status, and a request runs at
+ * most once per attempt: an answer Lambda refuses is logged with its reason,
+ * never served again. A request still running a few seconds before the
+ * deadline is answered with 504 and named in the log, and the instance
+ * restarts rather than carry its unfinished work into a later invocation.
+ *
  * Configuration that cannot sit on the function itself (secrets, the edge's
  * own address) is loaded once per instance before the server is composed,
  * and a request that did not come through the edge is refused before it
@@ -65,8 +81,6 @@ const runtimeApi = process.env.AWS_LAMBDA_RUNTIME_API;
 if (!runtimeApi) {
   throw new Error('AWS_LAMBDA_RUNTIME_API is not set: not running in Lambda.');
 }
-const invocationUrl = `http://${runtimeApi}/2018-06-01/runtime/invocation`;
-
 const reportInitError = async (error: unknown): Promise<never> => {
   const message = error instanceof Error ? error.message : String(error);
   // Lambda records only the error type of a failed start; the reason is
@@ -176,79 +190,68 @@ const warmUp = async (): Promise<{ warm: true; duration_ms: number }> => {
   return { warm: true, duration_ms };
 };
 
-for (;;) {
-  const next = await fetch(`${invocationUrl}/next`);
-  const invocationId = next.headers.get('lambda-runtime-aws-request-id');
-  const deadline = Number(next.headers.get('lambda-runtime-deadline-ms'));
-  const event = (await next.json()) as FunctionUrlEvent | WarmUpEvent;
-  try {
-    if (isWarmUp(event)) {
-      await fetch(`${invocationUrl}/${invocationId}/response`, {
-        method: 'POST',
-        body: JSON.stringify(await warmUp()),
-      });
-      continue;
-    }
-    const job = parseJobEvent(event);
-    if (job) {
-      const startedAt = performance.now();
-      await runJob(job, workClaims);
-      await drainDetached(remainingBudget(deadline));
-      const duration_ms = Math.round(performance.now() - startedAt);
-      logger.info('job complete', { job: job.job, duration_ms });
-      await fetch(`${invocationUrl}/${invocationId}/response`, {
-        method: 'POST',
-        body: JSON.stringify({ job: job.job, duration_ms }),
-      });
-      continue;
-    }
-    if (isDirectInvocation(event)) {
-      // Not a request, not a warm-up, not a job this function runs: an
-      // invocation error the alarms count, never a quiet answer that would
-      // drop handed-off work.
-      const asked = (event as { job?: unknown }).job;
-      throw new Error(
-        `Not a job this function runs: ${typeof asked === 'string' ? asked : 'no job named'} (or its arguments do not match).`
-      );
-    }
-    if (
-      edgeSecret !== null &&
-      !cameThroughEdge(event.headers?.[EDGE_HEADER], edgeSecret)
-    ) {
-      await fetch(`${invocationUrl}/${invocationId}/response`, {
-        method: 'POST',
-        body: JSON.stringify(notFromEdge),
-      });
-      continue;
-    }
-    // The shared value is the edge's business only; the server never sees it.
-    delete event.headers?.[EDGE_HEADER];
-    if (edgeSecret !== null && event.headers) {
-      forwardedForFromEdge(event.headers);
-    }
-    const request = requestFromFunctionUrlEvent(event);
-    sourceIps.set(request, event.requestContext.http.sourceIp);
-    const response = await handler!.handle(request);
-    const result = await functionUrlResultFromResponse(response);
-    await answerInvocation(
-      () =>
-        fetch(`${invocationUrl}/${invocationId}/response`, {
-          method: 'POST',
-          body: JSON.stringify(result),
-        }),
-      deadline,
-      logger
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    logger.error('invocation failed', { error: message });
-    await fetch(`${invocationUrl}/${invocationId}/error`, {
-      method: 'POST',
-      headers: { 'lambda-runtime-function-error-type': 'Runtime.HandlerError' },
-      body: JSON.stringify({
-        errorMessage: message,
-        errorType: 'HandlerError',
-      }),
-    });
+const api = runtimeApiAt(runtimeApi);
+
+const handleInvocation = async (invocation: Invocation): Promise<void> => {
+  const event = invocation.event as FunctionUrlEvent | WarmUpEvent;
+  if (isWarmUp(event)) {
+    await api.respond(invocation, JSON.stringify(await warmUp()));
+    return;
   }
-}
+  const job = parseJobEvent(event);
+  if (job) {
+    const startedAt = performance.now();
+    await runJob(job, workClaims);
+    await drainDetached(remainingBudget(invocation.deadline));
+    const duration_ms = Math.round(performance.now() - startedAt);
+    logger.info('job complete', { job: job.job, duration_ms });
+    await api.respond(
+      invocation,
+      JSON.stringify({ job: job.job, duration_ms })
+    );
+    return;
+  }
+  if (isDirectInvocation(event)) {
+    // Not a request, not a warm-up, not a job this function runs: an
+    // invocation error the alarms count, never a quiet answer that would
+    // drop handed-off work.
+    const asked = (event as { job?: unknown }).job;
+    throw new Error(
+      `Not a job this function runs: ${typeof asked === 'string' ? asked : 'no job named'} (or its arguments do not match).`
+    );
+  }
+  if (
+    edgeSecret !== null &&
+    !cameThroughEdge(event.headers?.[EDGE_HEADER], edgeSecret)
+  ) {
+    await api.respond(invocation, JSON.stringify(notFromEdge));
+    return;
+  }
+  // The shared value is the edge's business only; the server never sees it.
+  delete event.headers?.[EDGE_HEADER];
+  if (edgeSecret !== null && event.headers) {
+    forwardedForFromEdge(event.headers);
+  }
+  const request = requestFromFunctionUrlEvent(event);
+  sourceIps.set(request, event.requestContext.http.sourceIp);
+  const { result, late } = await resultInTime(
+    handler!.handle(request).then(functionUrlResultFromResponse),
+    invocation.deadline,
+    () => describeFunctionUrlRequest(event),
+    logger
+  );
+  await answerInvocation(
+    () => api.respond(invocation, JSON.stringify(result)),
+    invocation.deadline,
+    logger
+  );
+  if (late) {
+    // The late request's work is still running. Left alone it would resume,
+    // half done, inside a later invocation; a fresh instance starts clean.
+    process.exit(1);
+  }
+};
+
+await serveInvocations(api, handleInvocation, logger, (code) =>
+  process.exit(code)
+);
