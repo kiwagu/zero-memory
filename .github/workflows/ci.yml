@@ -190,6 +190,19 @@ jobs:
     needs: [gates, deployment-artifacts]
     timeout-minutes: 40
     steps:
+      # This job holds a whole Supabase stack and the production images at
+      # once, more than a hosted runner leaves free: on a newer runner image
+      # it ran out of disk, and the runner died without uploading its log.
+      # The toolchains removed here come preinstalled and are never used by
+      # this job.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift \
+            /usr/local/share/powershell
+          docker image prune --all --force
+          df -h /
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
@@ -212,6 +225,13 @@ jobs:
       # rehearse real data. Here the point is only that the path comes up.
       - name: Stand up and verify the production path
         run: bun run prod:rehearse up
+      # What the stack and the images took, so a run that comes close to the
+      # limit shows it before one runs out.
+      - name: Disk in use with the production path up
+        if: always()
+        run: |
+          df -h /
+          docker system df
       - name: Tear it down
         if: always()
         run: bun run prod:rehearse down
